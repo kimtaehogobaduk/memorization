@@ -72,6 +72,7 @@ export const uploadImageWithRetry = async (
     maxSize?: number;
     timeoutMs?: number;
     showToast?: boolean;
+    upsert?: boolean;
   } = {}
 ): Promise<string | null> => {
   const {
@@ -80,6 +81,7 @@ export const uploadImageWithRetry = async (
     maxSize = 800,
     timeoutMs = 30000,
     showToast = true,
+    upsert = true,
   } = options;
 
   let attempt = 0;
@@ -89,15 +91,21 @@ export const uploadImageWithRetry = async (
     try {
       attempt++;
       
-      // 이미지 압축 (옵션에 따라)
-      const fileToUpload = compress ? await compressImage(file, maxSize) : file;
+      let fileToUpload = file;
+      if (compress) {
+        try {
+          fileToUpload = await compressImage(file, maxSize);
+        } catch {
+          fileToUpload = file;
+        }
+      }
       
-      // 타임아웃 설정
       const uploadPromise = supabase.storage
         .from(bucket)
         .upload(filePath, fileToUpload, { 
-          upsert: true,
+          upsert,
           cacheControl: '3600',
+          contentType: fileToUpload.type || 'image/jpeg',
         });
 
       const timeoutPromise = new Promise((_, reject) => 
@@ -115,20 +123,17 @@ export const uploadImageWithRetry = async (
         .from(bucket)
         .getPublicUrl(filePath);
 
-      // 성공 시 캐시 버스팅을 위해 타임스탬프 추가
       return `${data.publicUrl}?t=${Date.now()}`;
     } catch (error) {
       lastError = error;
       console.error(`Upload attempt ${attempt} failed:`, error);
       
       if (attempt < maxRetries) {
-        // 재시도 전 대기 (1초, 2초, 3초)
         await new Promise(resolve => setTimeout(resolve, attempt * 1000));
       }
     }
   }
 
-  // 모든 재시도 실패
   console.error("Error uploading image after retries:", lastError);
   if (showToast) {
     const errorMessage = lastError?.message || '알 수 없는 오류';
@@ -137,17 +142,19 @@ export const uploadImageWithRetry = async (
   return null;
 };
 
+const IMAGE_EXTENSION_RE = /\.(png|jpe?g|gif|webp|bmp|heic|heif|avif|svg)$/i;
+
 /**
  * 파일 유효성 검증
  */
 export const validateImageFile = (file: File, maxSizeMB: number = 5): boolean => {
-  // 파일 타입 검증
-  if (!file.type.startsWith('image/')) {
+  const isImageMime = file.type.startsWith('image/');
+  const isImageExtension = IMAGE_EXTENSION_RE.test(file.name || '');
+  if (!isImageMime && !isImageExtension) {
     toast.error("이미지 파일만 업로드 가능합니다.");
     return false;
   }
 
-  // 파일 크기 검증
   if (file.size > maxSizeMB * 1024 * 1024) {
     toast.error(`이미지 크기는 ${maxSizeMB}MB 이하여야 합니다.`);
     return false;

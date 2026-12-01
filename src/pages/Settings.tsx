@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useTutorial } from "@/hooks/useTutorial";
@@ -15,12 +15,13 @@ import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { LogOut, User, Upload, Settings as SettingsIcon, Zap, BookOpen, TrendingUp, Award, Users, Type, Lock, Eye, EyeOff, HelpCircle, ShieldCheck } from "lucide-react";
+import { LogOut, User, Upload, Settings as SettingsIcon, Zap, BookOpen, TrendingUp, Award, Users, Type, Lock, Eye, EyeOff, HelpCircle, ShieldCheck, Loader2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { uploadImageWithRetry, validateImageFile } from "@/utils/imageUpload";
+import { compressImage, uploadImageWithRetry, validateImageFile } from "@/utils/imageUpload";
 import { motion } from "framer-motion";
 import { getLocalSettings, saveLocalSettings } from "@/utils/localVocabHelper";
+import { getPrivacySettings, updatePrivacySettings } from "@/services/analyticsApi";
 
 const Settings = () => {
   const { user, loading, signOut } = useAuth();
@@ -34,7 +35,9 @@ const Settings = () => {
   const [statusMessage, setStatusMessage] = useState("");
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   
   // Password change state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -52,6 +55,8 @@ const Settings = () => {
   const [smartReview, setSmartReview] = useState(false);
   const [newDeviceEmailNotify, setNewDeviceEmailNotify] = useState(false);
   const [newDeviceVerify, setNewDeviceVerify] = useState(true);
+  const [hideNameInSharedVocab, setHideNameInSharedVocab] = useState(false);
+  const [privacySaving, setPrivacySaving] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(false);
   
   // Stats state
@@ -121,39 +126,175 @@ const Settings = () => {
       // smart_review is always stored in localStorage (not in user_settings table)
       const local = getLocalSettings();
       setSmartReview(local.smart_review);
+      setHideNameInSharedVocab(local.hide_name_in_shared_vocab ?? false);
+
+      try {
+        const privacy = await getPrivacySettings();
+        setHideNameInSharedVocab(privacy.hideNameInSharedVocab);
+        saveLocalSettings({ hide_name_in_shared_vocab: privacy.hideNameInSharedVocab });
+      } catch {
+        // Keep local fallback if offline or request fails
+      }
     } catch (error) {
       console.error("Error loading settings:", error);
     }
   };
 
-  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleToggleHideName = async (checked: boolean) => {
+    const previous = hideNameInSharedVocab;
+    setHideNameInSharedVocab(checked);
+    setPrivacySaving(true);
+    try {
+      const updated = await updatePrivacySettings(checked);
+      setHideNameInSharedVocab(updated.hideNameInSharedVocab);
+      saveLocalSettings({ hide_name_in_shared_vocab: updated.hideNameInSharedVocab });
+      toast.success(
+        updated.hideNameInSharedVocab
+          ? "이제 타인 공유 단어장에서 내 이름이 숨겨집니다. (관리자만 확인 가능)"
+          : "이제 타인 공유 단어장에서 내 이름이 표시됩니다.",
+      );
+    } catch (error) {
+      console.error("Error updating privacy setting:", error);
+      setHideNameInSharedVocab(previous);
+      toast.error("이름 공개 설정 저장에 실패했습니다.");
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
+
+  const fileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("File read failed"));
+      reader.readAsDataURL(file);
+    });
+
+  const uploadAvatarFile = async (file: File): Promise<string | null> => {
+    const currentUser = user || (await supabase.auth.getUser()).data.user;
+    if (!currentUser) {
+      toast.error("로그인이 필요합니다.");
+      return null;
+    }
+
+    const uniquePath = `${currentUser.id}/avatar-${Date.now()}.jpg`;
+    const storageUrl = await uploadImageWithRetry("avatars", uniquePath, file, {
+      compress: true,
+      maxSize: 800,
+      maxRetries: 1,
+      showToast: false,
+      upsert: false,
+    });
+    if (storageUrl) return storageUrl;
+
+    try {
+      let fileToSend = file;
+      try {
+        fileToSend = await compressImage(file, 800);
+      } catch {
+        fileToSend = file;
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return null;
+
+      const dataBase64 = await fileToDataUrl(fileToSend);
+      const res = await fetch("/api/profile/avatar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          dataBase64,
+          mimeType: fileToSend.type || "image/jpeg",
+        }),
+      });
+      if (!res.ok) return null;
+      const payload = (await res.json()) as { url?: string };
+      return payload.url || null;
+    } catch (error) {
+      console.error("Fallback avatar upload error:", error);
+      return null;
+    }
+  };
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     if (!validateImageFile(file, 5)) return;
+    if (!navigator.onLine) {
+      toast.error("프로필 이미지는 인터넷 연결 후 업로드할 수 있어요.");
+      return;
+    }
 
+    const previousAvatar = profile?.avatar_url || (avatarPreview && !avatarPreview.startsWith("blob:") ? avatarPreview : null);
+    const objectUrl = URL.createObjectURL(file);
     setAvatarFile(file);
-    setAvatarPreview(URL.createObjectURL(file));
-  };
+    setAvatarPreview(objectUrl);
+    setAvatarUploading(true);
 
-  const uploadAvatar = async () => {
-    if (!avatarFile) return avatarPreview;
+    try {
+      const uploadedUrl = await uploadAvatarFile(file);
+      if (!uploadedUrl) {
+        setAvatarPreview(previousAvatar);
+        setAvatarFile(null);
+        toast.error("프로필 이미지 업로드에 실패했습니다. 다른 이미지로 다시 시도해주세요.");
+        return;
+      }
 
-    const fileExt = 'jpg';
-    const filePath = `${user?.id}/avatar.${fileExt}`;
-    
-    return await uploadImageWithRetry('avatars', filePath, avatarFile, {
-      compress: true,
-      maxSize: 800,
-    });
+      const currentUser = user || (await supabase.auth.getUser()).data.user;
+      if (currentUser) {
+        const { error } = await supabase
+          .from("profiles")
+          .upsert({
+            id: currentUser.id,
+            avatar_url: uploadedUrl,
+            updated_at: new Date().toISOString(),
+          });
+        if (error) throw error;
+      }
+
+      setAvatarPreview(uploadedUrl);
+      setProfile((prev: any) => ({ ...(prev || {}), avatar_url: uploadedUrl }));
+      setAvatarFile(null);
+      toast.success("프로필 이미지가 업로드되었습니다!");
+    } catch (error) {
+      console.error("Error uploading avatar:", error);
+      setAvatarPreview(previousAvatar);
+      setAvatarFile(null);
+      toast.error("프로필 이미지 업로드에 실패했습니다.");
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+      setAvatarUploading(false);
+    }
   };
 
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (avatarUploading) {
+      toast.info("이미지 업로드가 완료될 때까지 잠시 기다려주세요.");
+      return;
+    }
     setProfileLoading(true);
 
     try {
-      const avatarUrl = await uploadAvatar();
+      let avatarUrl: string | null =
+        avatarPreview && !avatarPreview.startsWith("blob:")
+          ? avatarPreview
+          : profile?.avatar_url || null;
+
+      if (avatarFile) {
+        const uploadedUrl = await uploadAvatarFile(avatarFile);
+        if (!uploadedUrl) {
+          toast.error("프로필 이미지 업로드에 실패했습니다.");
+          setProfileLoading(false);
+          return;
+        }
+        avatarUrl = uploadedUrl;
+      }
 
       const { error } = await supabase
         .from("profiles")
@@ -168,6 +309,8 @@ const Settings = () => {
 
       if (error) throw error;
 
+      setAvatarFile(null);
+      if (avatarUrl) setAvatarPreview(avatarUrl);
       toast.success("프로필이 업데이트되었습니다!");
       loadProfile();
     } catch (error) {
@@ -336,20 +479,32 @@ const Settings = () => {
                         </div>
                       )}
                     </div>
-                    <label>
-                      <Button type="button" variant="outline" size="sm" asChild>
-                        <span>
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAvatarChange}
+                      className="sr-only"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={avatarUploading}
+                      onClick={() => avatarInputRef.current?.click()}
+                    >
+                      {avatarUploading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                          업로드 중...
+                        </>
+                      ) : (
+                        <>
                           <Upload className="w-4 h-4 mr-2" />
                           이미지 변경
-                        </span>
-                      </Button>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={handleAvatarChange}
-                        className="hidden"
-                      />
-                    </label>
+                        </>
+                      )}
+                    </Button>
                   </div>
 
                   <Separator />
@@ -397,8 +552,8 @@ const Settings = () => {
                 </CardContent>
               </Card>
 
-              <Button type="submit" className="w-full" disabled={profileLoading}>
-                {profileLoading ? "저장 중..." : "프로필 저장"}
+              <Button type="submit" className="w-full" disabled={profileLoading || avatarUploading}>
+                {profileLoading ? "저장 중..." : avatarUploading ? "이미지 업로드 중..." : "프로필 저장"}
               </Button>
             </form>
 
@@ -581,6 +736,35 @@ const Settings = () => {
                 >
                   {settingsLoading ? "저장 중..." : "보안 설정 저장"}
                 </Button>
+              </CardContent>
+            </Card>
+
+            {/* Shared vocabulary privacy card */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <EyeOff className="w-5 h-5" />
+                  공유 단어장 개인정보
+                </CardTitle>
+                <CardDescription>
+                  다른 사용자의 공유 단어장에 접속했을 때 계정 이름 표시 여부를 설정합니다
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="hideNameInSharedVocab">타인 공유 단어장에서 내 이름 숨기기</Label>
+                    <p className="text-sm text-muted-foreground">
+                      기본값은 꺼짐(공유자에게 표시됨)입니다. 켜면 공유자에게는 비공개로 표시되며 관리자만 확인할 수 있습니다.
+                    </p>
+                  </div>
+                  <Switch
+                    id="hideNameInSharedVocab"
+                    checked={hideNameInSharedVocab}
+                    onCheckedChange={handleToggleHideName}
+                    disabled={privacySaving}
+                  />
+                </div>
               </CardContent>
             </Card>
 

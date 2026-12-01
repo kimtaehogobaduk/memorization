@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2 } from "lucide-react";
+import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2, Eye, RefreshCw, Unlink, Monitor, Clock, User } from "lucide-react";
 import { PrintWordList } from "@/components/PrintWordList";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
@@ -18,6 +18,19 @@ import { studyNotes, STUDY_FAVORITES_CHANGED_EVENT, type FavoriteWord } from "@/
 import { WordManager } from "@/components/WordManager";
 import { InstallAppButton } from "@/components/InstallAppButton";
 import { cacheVocabularyBundle, getOfflineVocabularyBundle, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import {
+  fetchLinkSharedVocabulary,
+  formatKstTimestamp,
+  getActiveShareToken,
+  getShareLinkStatus,
+  getVocabViewStats,
+  recordSharedVocabView,
+  storeActiveShareToken,
+  syncShareLinkIfActive,
+  upsertShareLink,
+  type ShareLinkStatus,
+  type VocabViewStats,
+} from "@/services/analyticsApi";
 
 interface Word {
   id: string;
@@ -53,7 +66,7 @@ interface Vocabulary {
 
 const VocabularyDetail = () => {
   const { id } = useParams<{ id: string }>();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, isAdmin } = useAuth();
   const navigate = useNavigate();
   const [vocabulary, setVocabulary] = useState<Vocabulary | null>(null);
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -82,6 +95,10 @@ const VocabularyDetail = () => {
   const [flashcardWord, setFlashcardWord] = useState<Word | null>(null);
   const [flashcardFlipped, setFlashcardFlipped] = useState(false);
   const [highlightWordId, setHighlightWordId] = useState<string | null>(null);
+  const [isLinkSharedAccess, setIsLinkSharedAccess] = useState(false);
+  const [linkShareStatus, setLinkShareStatus] = useState<ShareLinkStatus | null>(null);
+  const [linkShareLoading, setLinkShareLoading] = useState(false);
+  const [viewStats, setViewStats] = useState<VocabViewStats | null>(null);
   const wordRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -119,8 +136,15 @@ const VocabularyDetail = () => {
   }, [searchParams]);
 
   useEffect(() => {
+    const shareTokenParam = searchParams.get("shareToken");
+    if (shareTokenParam && id) {
+      storeActiveShareToken(id, shareTokenParam);
+    }
+  }, [id, searchParams]);
+
+  useEffect(() => {
     if (id && !authLoading) loadVocabulary();
-  }, [id, authLoading]);
+  }, [id, authLoading, user?.id]);
 
   const refreshFavorites = useCallback(() => {
     const allFavs = studyNotes.getFavorites();
@@ -143,7 +167,8 @@ const VocabularyDetail = () => {
   }, [refreshFavorites]);
 
   const isOwner = isLocalVocab(id) || vocabulary?.user_id === user?.id;
-  const isSharedView = !user && sessionStorage.getItem("share_mode_vocab") === id;
+  const activeShareToken = searchParams.get("shareToken") || getActiveShareToken(id);
+  const isSharedView = !user && (sessionStorage.getItem("share_mode_vocab") === id || Boolean(activeShareToken));
 
   const copyShareLink = async () => {
     const code = (vocabulary as any)?.share_code || id;
@@ -153,6 +178,34 @@ const VocabularyDetail = () => {
       toast.success("공유 링크를 복사했습니다");
     } catch {
       window.prompt("아래 링크를 복사하세요", url);
+    }
+  };
+
+  const copyPrivateShareLink = async (token: string) => {
+    const url = `${window.location.origin}/share/${token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("비공개 공유 링크를 복사했습니다");
+    } catch {
+      window.prompt("아래 링크를 복사하세요", url);
+    }
+  };
+
+  const handleTogglePrivateLinkShare = async (enabled: boolean, regenerate = false) => {
+    if (!id) return;
+    setLinkShareLoading(true);
+    try {
+      const next = await upsertShareLink(id, enabled, regenerate);
+      setLinkShareStatus(next);
+      if (enabled && next.token) {
+        await copyPrivateShareLink(next.token);
+      } else if (!enabled) {
+        toast.success("링크 공유를 해제했습니다");
+      }
+    } catch {
+      toast.error("링크 공유 설정에 실패했습니다.");
+    } finally {
+      setLinkShareLoading(false);
     }
   };
 
@@ -212,6 +265,7 @@ const VocabularyDetail = () => {
   const loadVocabulary = async () => {
     try {
       setLoading(true);
+      setIsLinkSharedAccess(false);
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (!vocab) { setVocabulary(null); return; }
@@ -221,13 +275,32 @@ const VocabularyDetail = () => {
         return;
       }
       if (user && !navigator.onLine && await loadCachedVocabulary()) return;
+
+      const shareToken = searchParams.get("shareToken") || getActiveShareToken(id);
+      if (searchParams.get("shareToken") && id) {
+        storeActiveShareToken(id, searchParams.get("shareToken")!);
+      }
+
       const { data: vocabData, error: vocabError } = await supabase.from("vocabularies").select("*").eq("id", id).maybeSingle();
       if (vocabError) throw vocabError;
-      if (!vocabData) throw new Error("단어장을 찾을 수 없습니다.");
+      if (!vocabData) {
+        if (shareToken && id) {
+          const bundle = await fetchLinkSharedVocabulary(id, shareToken).catch(() => null);
+          if (bundle?.vocabulary) {
+            setVocabulary(bundle.vocabulary as Vocabulary);
+            setChapters((bundle.chapters || []) as Chapter[]);
+            setWords((bundle.words || []) as Word[]);
+            setIsLinkSharedAccess(true);
+            return;
+          }
+        }
+        throw new Error("단어장을 찾을 수 없습니다.");
+      }
+
       const { data: chaptersData } = await supabase.from("chapters").select("*").eq("vocabulary_id", id).order("order_index", { ascending: true });
       const { data: wordsData } = await supabase.from("words").select("*").eq("vocabulary_id", id).order("order_index", { ascending: true });
       setVocabulary(vocabData);
-      
+
       let loadedChapters = chaptersData || [];
       let loadedWords = wordsData || [];
 
@@ -261,6 +334,13 @@ const VocabularyDetail = () => {
       setChapters(loadedChapters);
       setWords(loadedWords);
       if (user) await cacheVocabularyBundle(user.id, vocabData, loadedChapters, loadedWords);
+
+      if ((vocabData.user_id === user?.id || isAdmin) && !vocabData.is_public && id) {
+        const status = await getShareLinkStatus(id).catch(() => null);
+        setLinkShareStatus(status);
+      } else {
+        setLinkShareStatus(null);
+      }
     } catch {
       if (await loadCachedVocabulary()) return;
       toast.error("단어장을 불러오는데 실패했습니다.");
@@ -269,6 +349,30 @@ const VocabularyDetail = () => {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (loading || !vocabulary || !id || isLocalVocab(id)) return;
+    const isSharedVocab = Boolean(vocabulary.is_public || activeShareToken || isLinkSharedAccess);
+    if (isSharedVocab && !isOwner) {
+      recordSharedVocabView(id, activeShareToken).catch(() => {});
+    }
+  }, [loading, vocabulary?.id, vocabulary?.is_public, id, isOwner, user?.id, activeShareToken, isLinkSharedAccess]);
+
+  useEffect(() => {
+    if (loading || !vocabulary || !id || isLocalVocab(id)) return;
+    if (!isOwner && !isAdmin) {
+      setViewStats(null);
+      return;
+    }
+    const isSharedVocab = Boolean(vocabulary.is_public || linkShareStatus?.enabled || isLinkSharedAccess);
+    if (!isSharedVocab) {
+      setViewStats(null);
+      return;
+    }
+    getVocabViewStats(id)
+      .then(setViewStats)
+      .catch(() => setViewStats(null));
+  }, [loading, vocabulary?.id, vocabulary?.is_public, id, isOwner, isAdmin, linkShareStatus?.enabled, isLinkSharedAccess]);
 
   const toggleFavorite = (word: Word) => {
     const added = studyNotes.toggleFavorite({
@@ -289,6 +393,7 @@ const VocabularyDetail = () => {
     } else {
       if (user) await mutateVocabularyData(user.id, { table: "words", operation: "delete", payload: {}, match: { id: wordId } });
       setWords(prev => prev.filter(w => w.id !== wordId));
+      await syncShareLinkIfActive(id);
     }
     setSelectedWordIds(prev => prev.filter(v => v !== wordId));
   };
@@ -354,6 +459,7 @@ const VocabularyDetail = () => {
         }
         await loadVocabulary();
       }
+      await syncShareLinkIfActive(id);
     }
     setSelectedWordIds([]);
     setSelectionMode(false);
@@ -369,6 +475,7 @@ const VocabularyDetail = () => {
     const chapter = { id: crypto.randomUUID(), vocabulary_id: id, name: newChapterName.trim(), description: newChapterDescription.trim() || null, order_index: chapters.length };
     await mutateVocabularyData(user.id, { table: "chapters", operation: "insert", payload: chapter });
     setChapters([...chapters, chapter]);
+    await syncShareLinkIfActive(id);
     setShowAddChapter(false);
     setNewChapterName("");
     setNewChapterDescription("");
@@ -379,6 +486,7 @@ const VocabularyDetail = () => {
     if (isLocalVocab(id)) return;
     if (user) await mutateVocabularyData(user.id, { table: "chapters", operation: "update", payload: { name: editingChapterName.trim() }, match: { id: chapterId } });
     setChapters(prev => prev.map(c => c.id === chapterId ? { ...c, name: editingChapterName.trim() } : c));
+    await syncShareLinkIfActive(id);
     setEditingChapterId(null);
     setEditingChapterName("");
     toast.success("챕터 이름이 수정되었습니다");
@@ -393,6 +501,7 @@ const VocabularyDetail = () => {
     }
     if (selectedChapter === chapterId) setSelectedChapter(null);
     await loadVocabulary();
+    await syncShareLinkIfActive(id);
     toast.success("챕터가 삭제되었습니다");
   };
 
@@ -525,7 +634,108 @@ const VocabularyDetail = () => {
               <Link2 className="w-4 h-4 mr-1" />공유 링크 복사
             </Button>
           )}
+          {!vocabulary.is_public && isOwner && !isLocalVocab(id) && (
+            linkShareStatus?.enabled && linkShareStatus.token ? (
+              <>
+                <Button variant="outline" size="sm" onClick={() => copyPrivateShareLink(linkShareStatus.token!)}>
+                  <Link2 className="w-4 h-4 mr-1" />비공개 공유 링크 복사
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={linkShareLoading}
+                  onClick={() => handleTogglePrivateLinkShare(true, true)}
+                >
+                  <RefreshCw className="w-3.5 h-3.5 mr-1" />링크 재발급
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={linkShareLoading}
+                  onClick={() => handleTogglePrivateLinkShare(false)}
+                >
+                  <Unlink className="w-3.5 h-3.5 mr-1" />링크 공유 끄기
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={linkShareLoading}
+                onClick={() => handleTogglePrivateLinkShare(true)}
+              >
+                <Link2 className="w-4 h-4 mr-1" />링크로만 공유
+              </Button>
+            )
+          )}
         </div>
+
+        {/* Shared vocabulary view analytics (Owner & Admin only) */}
+        {!isLocalVocab(id) && (isOwner || isAdmin) && viewStats && (vocabulary.is_public || linkShareStatus?.enabled || isLinkSharedAccess) && (
+          <Card className="mb-4 border-primary/25 bg-primary/5">
+            <CardContent className="p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-primary" />
+                  <span className="font-semibold text-sm">공유 단어장 조회수</span>
+                  <span className="text-base font-bold text-primary">{viewStats.viewCount}회</span>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  같은 계정·기기 기준 1회 집계 (본인 제외)
+                </span>
+              </div>
+
+              {viewStats.showVisitorDetails ? (
+                <div className="space-y-2 pt-2 border-t border-border/60">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    방문자 상세 기록 (조회수 10 미만일 때 표시 · 한국 시간 기준)
+                  </p>
+                  {viewStats.visitors.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">아직 다른 사용자의 방문 기록이 없습니다.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                      {viewStats.visitors.map((visitor, idx) => (
+                        <div
+                          key={`${visitor.firstViewedAt}-${idx}`}
+                          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 rounded-md bg-background/80 px-3 py-2 text-xs border border-border/50"
+                        >
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <User className="w-3.5 h-3.5 text-muted-foreground" />
+                              {visitor.displayName}
+                            </span>
+                            {visitor.email && (!visitor.isNameHidden || isAdmin) && (
+                              <span className="text-muted-foreground">({visitor.email})</span>
+                            )}
+                            {visitor.isNameHidden && isAdmin && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                                이름 비공개(관리자 열람)
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-3 text-muted-foreground flex-wrap">
+                            <span className="inline-flex items-center gap-1">
+                              <Monitor className="w-3.5 h-3.5" />
+                              {visitor.deviceName}
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              {formatKstTimestamp(visitor.firstViewedAt)}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground pt-1 border-t border-border/60">
+                  조회수가 10회 이상이므로 방문자 상세 기록은 표시되지 않습니다.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Owner actions */}
         {isOwner && (
@@ -593,7 +803,7 @@ const VocabularyDetail = () => {
               <Card className={highlightWordId === word.id ? "ring-2 ring-primary bg-primary/5 shadow-lg transition-shadow" : "transition-shadow"}>
                 <CardContent className="p-4">
                   {editingWordId === word.id ? (
-                    <WordManager word={word} vocabularyId={id || ""} onDelete={() => handleDeleteWord(word.id)} onUpdate={() => { loadVocabulary(); setEditingWordId(null); }} />
+                    <WordManager word={word} vocabularyId={id || ""} onDelete={() => handleDeleteWord(word.id)} onUpdate={async () => { await loadVocabulary(); await syncShareLinkIfActive(id); setEditingWordId(null); }} />
                   ) : (
                     <div className="flex items-start gap-3">
                       {selectionMode && (
@@ -649,6 +859,7 @@ const VocabularyDetail = () => {
               } else {
                 if (user) await mutateVocabularyData(user.id, { table: "words", operation: "insert", payload: { id: crypto.randomUUID(), vocabulary_id: id, chapter_id: targetChapter, word: newWord.trim(), meaning: newMeaning.trim(), order_index: words.length } });
                 await loadVocabulary();
+                await syncShareLinkIfActive(id);
               }
               setShowAddWord(false); setNewWord(""); setNewMeaning("");
             }} className="w-full">추가</Button>

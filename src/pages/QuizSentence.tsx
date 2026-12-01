@@ -192,6 +192,23 @@ const QuizSentence = () => {
         const { data, error } = await q;
         if (error) throw error;
         wordsData = data || [];
+        if (wordsData.length === 0 && vocabIds.length === 1 && vocabIds[0]) {
+          const { fetchLinkSharedVocabulary, getActiveShareToken } = await import("@/services/analyticsApi");
+          const shareToken = getActiveShareToken(vocabIds[0]);
+          if (shareToken) {
+            const bundle = await fetchLinkSharedVocabulary(vocabIds[0], shareToken).catch(() => null);
+            if (bundle?.words?.length) {
+              wordsData = bundle.words
+                .filter(w => !chapterId || w.chapter_id === chapterId)
+                .map(w => ({
+                  id: String(w.id ?? ""),
+                  word: String(w.word ?? ""),
+                  meaning: String(w.meaning ?? ""),
+                  vocabulary_id: typeof w.vocabulary_id === "string" ? w.vocabulary_id : vocabIds[0],
+                }));
+            }
+          }
+        }
       }
       if (favoritesOnly) {
         const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);

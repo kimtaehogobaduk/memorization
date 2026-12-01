@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalVocab, loadLocalWords } from "@/utils/localVocabHelper";
+import { fetchLinkSharedVocabulary, getActiveShareToken } from "@/services/analyticsApi";
 
 export type OfflineTable = "vocabularies" | "words" | "chapters" | "study_progress";
 
@@ -264,7 +265,21 @@ export const loadWordsWithOffline = async (userId: string | undefined, vocabular
       .order("created_at", { ascending: true })
       .limit(100000);
     if (error) throw error;
-    words.push(...(data || []));
+    const loaded = data || [];
+    words.push(...loaded);
+
+    const loadedVocabIds = new Set(loaded.map(item => item.vocabulary_id));
+    for (const cid of cloudIds) {
+      if (!loadedVocabIds.has(cid)) {
+        const token = getActiveShareToken(cid);
+        if (token) {
+          const bundle = await fetchLinkSharedVocabulary(cid, token).catch(() => null);
+          if (bundle?.words?.length) {
+            words.push(...bundle.words);
+          }
+        }
+      }
+    }
     return words;
   } catch (error) {
     if (!userId || !isNetworkFailure(error)) throw error;

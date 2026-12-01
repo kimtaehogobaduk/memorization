@@ -23,6 +23,13 @@ import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import { clearActiveQuizSessionsForVocabAndType } from "@/lib/quizSessionStorage";
 import { studyNotes } from "@/lib/studyNotes";
 import {
+  fetchLinkSharedVocabulary,
+  getActiveShareToken,
+  getShareLinkStatus,
+  storeActiveShareToken,
+  syncShareLinkIfActive,
+} from "@/services/analyticsApi";
+import {
   areQuizDefaultsEqual,
   clearUserQuizPrefsForVocab,
   DEFAULT_SHARED_QUIZ_SETTINGS,
@@ -189,79 +196,115 @@ const Quiz = () => {
 
       if (!navigator.onLine && await loadFromOffline()) return;
 
+      const shareTokenParam = searchParams.get("shareToken");
+      if (shareTokenParam && id) {
+        storeActiveShareToken(id, shareTokenParam);
+      }
+      const activeShareToken = shareTokenParam || getActiveShareToken(id);
+
       const { data: vocab } = await supabase
         .from("vocabularies")
         .select("name, user_id, is_public, cover_image_url")
         .eq("id", id)
-        .single();
+        .maybeSingle();
 
       if (vocab) {
         setVocabularyName(vocab.name);
         setExistingCoverImageUrl(vocab.cover_image_url ?? null);
         setIsOwner(Boolean(user?.id && vocab.user_id === user.id));
-      }
-
-      if (chapterId) {
-        const { data: chapter } = await supabase
-          .from("chapters")
-          .select("name")
-          .eq("id", chapterId)
-          .single();
-
-        if (chapter) {
-          setChapterName(chapter.name);
-        }
-      }
-
-      let totalWords = 0;
-      if (favoritesOnly && id) {
-        const favIds = Array.from(studyNotes.getFavoriteIdsForVocabularies([id]));
-        if (favIds.length > 0) {
-          const { count } = await supabase
-            .from("words")
-            .select("id", { count: "exact", head: true })
-            .eq("vocabulary_id", id)
-            .in("id", favIds);
-          totalWords = count || favIds.length;
-        }
-      } else {
-        const query = supabase
-          .from("words")
-          .select("id", { count: "exact", head: true })
-          .eq("vocabulary_id", id);
 
         if (chapterId) {
-          query.eq("chapter_id", chapterId);
+          const { data: chapter } = await supabase
+            .from("chapters")
+            .select("name")
+            .eq("id", chapterId)
+            .single();
+
+          if (chapter) {
+            setChapterName(chapter.name);
+          }
         }
 
-        const { count } = await query;
-        totalWords = count || 0;
-      }
-      setWordCount(totalWords);
+        let totalWords = 0;
+        if (favoritesOnly && id) {
+          const favIds = Array.from(studyNotes.getFavoriteIdsForVocabularies([id]));
+          if (favIds.length > 0) {
+            const { count } = await supabase
+              .from("words")
+              .select("id", { count: "exact", head: true })
+              .eq("vocabulary_id", id)
+              .in("id", favIds);
+            totalWords = count || favIds.length;
+          }
+        } else {
+          const query = supabase
+            .from("words")
+            .select("id", { count: "exact", head: true })
+            .eq("vocabulary_id", id);
 
-      let shared = Boolean(vocab?.is_public);
-      if (!shared && user && id) {
-        const [{ data: gv }, { data: grp }] = await Promise.all([
-          supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
-          supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
-        ]);
-        shared = Boolean((gv && gv.length > 0) || (grp && grp.length > 0));
-      }
-      setIsSharedVocab(shared);
+          if (chapterId) {
+            query.eq("chapter_id", chapterId);
+          }
 
-      if (shared && id) {
-        const parsedCreator = parseSharedQuizDefaults(vocab?.cover_image_url);
-        setCreatorDefaults(parsedCreator);
-        const userPrefs = getUserQuizPrefsForVocab(user?.id, id);
-        setHasUserOverride(Boolean(userPrefs));
-        if (userPrefs) {
-          applyQuizSettings(userPrefs, totalWords, userDelay);
-        } else if (parsedCreator) {
-          applyQuizSettings(parsedCreator, totalWords, userDelay);
+          const { count } = await query;
+          totalWords = count || 0;
         }
-      } else {
-        setCreatorDefaults(null);
-        setHasUserOverride(false);
+        setWordCount(totalWords);
+
+        let shared = Boolean(vocab.is_public);
+        if (!shared && user && id) {
+          const [{ data: gv }, { data: grp }, linkStatus] = await Promise.all([
+            supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
+            supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
+            vocab.user_id === user.id ? getShareLinkStatus(id).catch(() => ({ enabled: false })) : Promise.resolve({ enabled: false }),
+          ]);
+          shared = Boolean((gv && gv.length > 0) || (grp && grp.length > 0) || linkStatus.enabled);
+        } else if (!shared && activeShareToken) {
+          shared = true;
+        }
+        setIsSharedVocab(shared);
+
+        if (shared && id) {
+          const parsedCreator = parseSharedQuizDefaults(vocab.cover_image_url);
+          setCreatorDefaults(parsedCreator);
+          const userPrefs = getUserQuizPrefsForVocab(user?.id, id);
+          setHasUserOverride(Boolean(userPrefs));
+          if (userPrefs) {
+            applyQuizSettings(userPrefs, totalWords, userDelay);
+          } else if (parsedCreator) {
+            applyQuizSettings(parsedCreator, totalWords, userDelay);
+          }
+        } else {
+          setCreatorDefaults(null);
+          setHasUserOverride(false);
+        }
+      } else if (activeShareToken && id) {
+        const bundle = await fetchLinkSharedVocabulary(id, activeShareToken);
+        if (bundle?.vocabulary) {
+          const sharedVocab = bundle.vocabulary;
+          setVocabularyName(String(sharedVocab.name || "단어장"));
+          setExistingCoverImageUrl((sharedVocab.cover_image_url as string | null) ?? null);
+          setIsOwner(Boolean(user?.id && sharedVocab.user_id === user.id));
+          if (chapterId) {
+            const foundCh = bundle.chapters.find((c) => c.id === chapterId);
+            if (foundCh?.name) setChapterName(String(foundCh.name));
+          }
+          const favIds = favoritesOnly ? studyNotes.getFavoriteIdsForVocabularies([id]) : null;
+          const totalWords = bundle.words.filter(
+            (w) => (!chapterId || w.chapter_id === chapterId) && (!favIds || favIds.has(String(w.id ?? ""))),
+          ).length;
+          setWordCount(totalWords);
+          setIsSharedVocab(true);
+          const parsedCreator = parseSharedQuizDefaults(sharedVocab.cover_image_url as string | null);
+          setCreatorDefaults(parsedCreator);
+          const userPrefs = getUserQuizPrefsForVocab(user?.id, id);
+          setHasUserOverride(Boolean(userPrefs));
+          if (userPrefs) {
+            applyQuizSettings(userPrefs, totalWords, userDelay);
+          } else if (parsedCreator) {
+            applyQuizSettings(parsedCreator, totalWords, userDelay);
+          }
+        }
       }
     } catch (error) {
       console.error("Error loading quiz data:", error);
@@ -303,6 +346,7 @@ const Quiz = () => {
       setCreatorDefaults(current);
       clearUserQuizPrefsForVocab(user.id, id);
       setHasUserOverride(false);
+      await syncShareLinkIfActive(id);
       toast.success("현재 퀴즈 설정을 공유 단어장 기본값으로 저장했습니다!");
     } catch (error) {
       console.error("Error saving shared quiz defaults:", error);

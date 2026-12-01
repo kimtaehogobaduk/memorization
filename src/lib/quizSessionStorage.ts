@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getOfflineVocabularyBundle } from "@/services/offlineVocabularyService";
+import { fetchLinkSharedVocabulary, getActiveShareToken } from "@/services/analyticsApi";
 import { isLocalVocab, loadLocalVocabulary } from "@/utils/localVocabHelper";
 
 export type QuizSessionType =
@@ -412,6 +413,20 @@ export async function resolveVocabDisplayInfo(
       if (chapterRes?.data?.name) chapterName = chapterRes.data.name;
     } catch {
       // Ignore network error
+    }
+  }
+
+  if (navigator.onLine && vocabularyName === "단어장") {
+    const shareToken = getActiveShareToken(singleId);
+    if (shareToken) {
+      const bundle = await fetchLinkSharedVocabulary(singleId, shareToken).catch(() => null);
+      if (bundle?.vocabulary?.name) {
+        vocabularyName = String(bundle.vocabulary.name);
+      }
+      if (chapterId && !chapterName && Array.isArray(bundle?.chapters)) {
+        const found = bundle.chapters.find((c) => c.id === chapterId);
+        if (found?.name) chapterName = String(found.name);
+      }
     }
   }
 

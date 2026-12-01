@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineVocabularyBundle, getOfflineWords, getOfflineProgress, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { studyNotes } from "@/lib/studyNotes";
+import { fetchLinkSharedVocabulary, getActiveShareToken, storeActiveShareToken } from "@/services/analyticsApi";
 
 interface Word {
   id: string;
@@ -92,34 +93,47 @@ const Study = () => {
         return;
       }
 
+      const shareTokenParam = searchParams.get("shareToken");
+      if (shareTokenParam && id) {
+        storeActiveShareToken(id, shareTokenParam);
+      }
+      const activeShareToken = shareTokenParam || getActiveShareToken(id);
+
       const { data: vocabData } = await supabase
         .from("vocabularies")
         .select("name")
         .eq("id", id)
-        .single();
+        .maybeSingle();
 
+      let wordsData: Word[] = [];
       if (vocabData) {
         setVocabularyName(vocabData.name);
+
+        let query = supabase
+          .from("words")
+          .select("id, word, meaning, example, synonyms, antonyms, frequency, difficulty, derivatives, part_of_speech")
+          .eq("vocabulary_id", id);
+
+        if (chapterId) {
+          query = query.eq("chapter_id", chapterId);
+        }
+
+        if (incorrectIds.length > 0) {
+          query = query.in("id", incorrectIds);
+        }
+
+        const { data, error } = await query.order("order_index", { ascending: true });
+        if (error) throw error;
+        wordsData = data || [];
+      } else if (activeShareToken && id) {
+        const bundle = await fetchLinkSharedVocabulary(id, activeShareToken);
+        if (bundle) {
+          setVocabularyName(String(bundle.vocabulary?.name || "단어장"));
+          wordsData = (bundle.words as any[])
+            .filter(w => (!chapterId || w.chapter_id === chapterId) && (incorrectIds.length === 0 || incorrectIds.includes(w.id)));
+        }
       }
 
-      let query = supabase
-        .from("words")
-        .select("id, word, meaning, example, synonyms, antonyms, frequency, difficulty, derivatives, part_of_speech")
-        .eq("vocabulary_id", id);
-
-      if (chapterId) {
-        query = query.eq("chapter_id", chapterId);
-      }
-
-      if (incorrectIds.length > 0) {
-        query = query.in("id", incorrectIds);
-      }
-
-      const { data, error } = await query.order("order_index", { ascending: true });
-
-      if (error) throw error;
-
-      let wordsData = data || [];
       if (favoriteIdSet) {
         wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
       }

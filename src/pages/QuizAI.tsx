@@ -259,6 +259,26 @@ const QuizAI = () => {
       const { data: rawWords, error } = queryResult;
       if (error) throw error;
       let words: Word[] = rawWords || [];
+      if (words.length === 0 && vocabIds.length === 1 && vocabIds[0]) {
+        const { fetchLinkSharedVocabulary, getActiveShareToken } = await import("@/services/analyticsApi");
+        const shareToken = getActiveShareToken(vocabIds[0]);
+        if (shareToken) {
+          const bundle = await fetchLinkSharedVocabulary(vocabIds[0], shareToken).catch(() => null);
+          if (bundle?.words?.length) {
+            words = bundle.words
+              .filter(w => !chapterId || w.chapter_id === chapterId)
+              .slice(0, 30)
+              .map(w => ({
+                id: String(w.id ?? ""),
+                word: String(w.word ?? ""),
+                meaning: String(w.meaning ?? ""),
+                part_of_speech: typeof w.part_of_speech === "string" ? w.part_of_speech : null,
+                example: typeof w.example === "string" ? w.example : null,
+                vocabulary_id: typeof w.vocabulary_id === "string" ? w.vocabulary_id : vocabIds[0],
+              }));
+          }
+        }
+      }
       if (favoritesOnly) {
         const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
         words = words.filter((w) => favIds.has(w.id));

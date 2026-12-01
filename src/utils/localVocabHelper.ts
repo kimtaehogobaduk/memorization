@@ -38,6 +38,7 @@ export interface LocalSettings {
   theme: string;
   ai_auto_meaning: boolean;
   smart_review: boolean;
+  hide_name_in_shared_vocab: boolean;
 }
 
 const defaultSettings: LocalSettings = {
@@ -47,6 +48,7 @@ const defaultSettings: LocalSettings = {
   theme: "system",
   ai_auto_meaning: false,
   smart_review: false,
+  hide_name_in_shared_vocab: false,
 };
 
 export const getLocalSettings = (): LocalSettings => {

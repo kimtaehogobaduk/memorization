@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, Navigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent } from "@/components/ui/card";
+import { resolveShareToken, storeActiveShareToken } from "@/services/analyticsApi";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -9,12 +10,13 @@ const ShareVocabulary = () => {
   const { id } = useParams<{ id: string }>();
   const [status, setStatus] = useState<"loading" | "ok" | "denied">("loading");
   const [vocabId, setVocabId] = useState<string | null>(null);
+  const [shareToken, setShareToken] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     (async () => {
       if (!id) { setStatus("denied"); return; }
-      // Accept both legacy UUID links and friendly share codes
+      // 1) Try public vocabulary via UUID or friendly share_code
       const query = supabase
         .from("vocabularies")
         .select("id, is_public");
@@ -23,19 +25,37 @@ const ShareVocabulary = () => {
         data = (await query.eq("id", id).maybeSingle()).data;
       } else {
         data = (await query.eq("share_code", id).maybeSingle()).data;
-        // "-1" suffix should resolve to the first (unsuffixed) vocabulary
         if (!data && id.endsWith("-1")) {
           data = (await query.eq("share_code", id.slice(0, -2)).maybeSingle()).data;
         }
       }
       if (!active) return;
+
       if (data?.is_public) {
         sessionStorage.setItem("share_mode_vocab", data.id);
         setVocabId(data.id);
+        setShareToken(null);
         setStatus("ok");
-      } else {
-        setStatus("denied");
+        return;
       }
+
+      // 2) Try private link-only share token
+      try {
+        const resolved = await resolveShareToken(id);
+        if (!active) return;
+        if (resolved) {
+          storeActiveShareToken(resolved.vocabId, resolved.token);
+          sessionStorage.setItem("share_mode_vocab", resolved.vocabId);
+          setVocabId(resolved.vocabId);
+          setShareToken(resolved.token);
+          setStatus("ok");
+          return;
+        }
+      } catch {
+        // Fall through to denied
+      }
+
+      if (active) setStatus("denied");
     })();
     return () => { active = false; };
   }, [id]);
@@ -63,7 +83,11 @@ const ShareVocabulary = () => {
     );
   }
 
-  return <Navigate to={`/vocabularies/${vocabId}`} replace />;
+  const target = shareToken
+    ? `/vocabularies/${vocabId}?shareToken=${encodeURIComponent(shareToken)}`
+    : `/vocabularies/${vocabId}`;
+
+  return <Navigate to={target} replace />;
 };
 
 export default ShareVocabulary;

@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { NotificationProvider } from "./components/NotificationProvider";
+import { useAuth } from "./hooks/useAuth";
+import { recordSiteVisit } from "./services/analyticsApi";
 import Dashboard from "./pages/Dashboard";
 import Auth from "./pages/Auth";
 import Index from "./pages/Index";
@@ -48,6 +50,15 @@ import { LogoProvider } from "./components/layout/LogoProvider";
 const queryClient = new QueryClient();
 const onlineOnly = (element: ReactNode) => <OnlineOnly>{element}</OnlineOnly>;
 
+const SiteVisitTracker = () => {
+  const { user, loading } = useAuth();
+  useEffect(() => {
+    if (loading) return;
+    recordSiteVisit().catch(() => {});
+  }, [loading, user?.id]);
+  return null;
+};
+
 const App = () => {
   const [showSplash, setShowSplash] = useState(true);
 
@@ -74,6 +85,7 @@ const App = () => {
           ) : (
             <motion.div key="main" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }}>
               <BrowserRouter>
+                <SiteVisitTracker />
                 <NotificationProvider />
                 <NetworkStatusBanner />
                 <Routes>

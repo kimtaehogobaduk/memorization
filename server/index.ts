@@ -4,12 +4,26 @@ import cors from "cors";
 import express from "express";
 import { PORT } from "./config";
 import { handleDeleteUser, handleGetAdminUsers } from "./routes/admin";
+import {
+  handleGetAdminSiteViews,
+  handleGetLinkSharedVocabulary,
+  handleGetPrivacySettings,
+  handleGetShareLinkStatus,
+  handleGetVocabViews,
+  handleRecordSiteVisit,
+  handleRecordVocabView,
+  handleResolveShareToken,
+  handleSyncShareLink,
+  handleUpdatePrivacySettings,
+  handleUpsertShareLink,
+} from "./routes/analytics";
 import { handleExtractVocabulary } from "./routes/extractVocabulary";
 import { handleGenerateAiQuiz } from "./routes/generateAiQuiz";
 import { handleGenerateVocabularies } from "./routes/generateVocabularies";
 import { handleGetWordMeaning } from "./routes/wordMeaning";
 import { handleGradeSentence } from "./routes/gradeSentence";
 import { handleValidateMeaning } from "./routes/validateMeaning";
+import { handleGetProfileAvatar, handleUploadProfileAvatar } from "./routes/profile";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -28,6 +42,23 @@ async function startServer() {
   app.post("/api/generate-vocabularies", handleGenerateVocabularies);
   app.post("/api/delete-user", handleDeleteUser);
   app.get("/api/admin/users", handleGetAdminUsers);
+
+  app.get("/api/analytics/privacy", handleGetPrivacySettings);
+  app.post("/api/analytics/privacy", handleUpdatePrivacySettings);
+  app.post("/api/analytics/vocab-view", handleRecordVocabView);
+  app.get("/api/analytics/vocab-views/:vocabId", handleGetVocabViews);
+  app.post("/api/analytics/site-visit", handleRecordSiteVisit);
+  app.get("/api/analytics/admin/site-views", handleGetAdminSiteViews);
+
+  app.get("/api/share-links/status/:vocabId", handleGetShareLinkStatus);
+  app.post("/api/share-links", handleUpsertShareLink);
+  app.post("/api/share-links/sync", handleSyncShareLink);
+  app.get("/api/share-links/resolve/:token", handleResolveShareToken);
+  app.get("/api/share-links/vocab/:vocabId", handleGetLinkSharedVocabulary);
+
+  app.post("/api/profile/avatar", handleUploadProfileAvatar);
+  app.get("/api/avatars/:fileName", handleGetProfileAvatar);
+
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
   if (process.env.NODE_ENV !== "production") {
