@@ -19,6 +19,8 @@ import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords, mutateV
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { exportQuizTestPaper } from "@/lib/quizTestPaper";
 import { QUIZ_ENCOURAGEMENT_MESSAGES, pickInitialMessageIndex } from "@/lib/studyMessages";
+import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
+import { clearActiveQuizSessionsForVocabAndType } from "@/lib/quizSessionStorage";
 import {
   areQuizDefaultsEqual,
   clearUserQuizPrefsForVocab,
@@ -308,6 +310,9 @@ const Quiz = () => {
       toast.error("AI 퀴즈는 인터넷 연결 후 사용할 수 있어요.");
       return;
     }
+    if (id) {
+      clearActiveQuizSessionsForVocabAndType(user?.id, quizType, [id], chapterId);
+    }
     if (isSharedVocab && id) {
       const current = getCurrentQuizSettings();
       if (!creatorDefaults || !areQuizDefaultsEqual(current, creatorDefaults)) {
@@ -447,6 +452,8 @@ const Quiz = () => {
             </CardDescription>
           </CardHeader>
         </Card>
+
+        <ResumeQuizBanner userId={user?.id} vocabId={id} chapterId={chapterId} />
 
         {isSharedVocab && (creatorDefaults || isOwner) && (
           <Card className="border-primary/30 bg-primary/5">

@@ -41,6 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getOfflineVocabularies, loadWordsWithOffline, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 
 interface Vocabulary {
   id: string;
@@ -503,6 +504,7 @@ const Vocabularies = () => {
       />
       
       <div className="max-w-screen-xl mx-auto px-4 py-6">
+        <ResumeQuizBanner userId={user?.id} className="mb-6" />
         {vocabularies.length === 0 ? (
           <motion.div
             initial={{ opacity: 0, y: 20 }}

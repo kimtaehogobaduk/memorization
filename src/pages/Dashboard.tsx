@@ -12,6 +12,7 @@ import junsuk01 from "@/assets/junsuk-01.png";
 import junsuk30 from "@/assets/junsuk-30.png";
 import junsuk27 from "@/assets/junsuk-27.png";
 import { InstallAppButton } from "@/components/InstallAppButton";
+import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import {
   DAILY_GOAL_MESSAGES,
   HERO_GREETING_MESSAGES,
@@ -101,6 +102,7 @@ const Dashboard = () => {
   return (
     <div className="min-h-screen bg-gradient-hero pb-20">
       <div className="max-w-screen-xl mx-auto px-4 py-8">
+        <ResumeQuizBanner userId={user?.id} className="mb-6" />
         {/* Hero Section with Junsuk */}
         <motion.div
           initial={{ opacity: 0, y: -30 }}

@@ -41,6 +41,9 @@ const QuizAIResult = () => {
   const total = parseInt(searchParams.get("total") || "0");
   const difficulty = searchParams.get("difficulty") || "중";
   const elapsedTime = parseInt(searchParams.get("time") || "0");
+  const idsParam = searchParams.get("ids");
+  const backToQuizUrl = id ? `/quiz/${id}` : idsParam ? `/quiz/multi?ids=${idsParam}` : "/vocabularies";
+  const backToVocabUrl = id ? `/vocabularies/${id}` : "/vocabularies";
   const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
   const avgTimePerQuestion = total > 0 ? Math.round((elapsedTime / total) * 10) / 10 : 0;
   const formatTime = (s: number) => `${Math.floor(s/60).toString().padStart(2,"0")}:${(s%60).toString().padStart(2,"0")}`;
@@ -169,7 +172,7 @@ const QuizAIResult = () => {
 
   return (
     <div className="min-h-screen bg-background pb-20">
-      <Header title="AI 퀴즈 결과" showBack onBack={() => navigate(`/vocabularies/${id}`)} />
+      <Header title="AI 퀴즈 결과" showBack onBack={() => navigate(backToVocabUrl)} />
 
       <div className="max-w-screen-xl mx-auto px-4 py-6 space-y-6">
         {/* Score Card */}
@@ -295,10 +298,10 @@ const QuizAIResult = () => {
 
         {/* Actions */}
         <div className="grid grid-cols-2 gap-3 pt-2">
-          <Button onClick={() => navigate(`/quiz/${id}`)} className="w-full" size="lg">
+          <Button onClick={() => navigate(backToQuizUrl)} className="w-full" size="lg">
             다시 도전하기
           </Button>
-          <Button onClick={() => navigate(`/vocabularies/${id}`)} variant="outline" className="w-full" size="lg">
+          <Button onClick={() => navigate(backToVocabUrl)} variant="outline" className="w-full" size="lg">
             단어장으로 돌아가기
           </Button>
         </div>

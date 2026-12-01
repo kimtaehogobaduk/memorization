@@ -16,6 +16,8 @@ import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineVocabularies, getOfflineWords } from "@/services/offlineVocabularyService";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
+import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
+import { clearActiveQuizSessionsForVocabAndType } from "@/lib/quizSessionStorage";
 
 const QuizMultiVocab = () => {
   const [searchParams] = useSearchParams();
@@ -115,6 +117,7 @@ const QuizMultiVocab = () => {
       toast.error("AI 퀴즈는 인터넷 연결 후 사용할 수 있어요.");
       return;
     }
+    clearActiveQuizSessionsForVocabAndType(user?.id, quizType, vocabIds, null);
     const params = new URLSearchParams({
       ids: vocabIds.join(","),
       random: isRandomOrder.toString(),
@@ -177,6 +180,8 @@ const QuizMultiVocab = () => {
             </CardDescription>
           </CardHeader>
         </Card>
+
+        <ResumeQuizBanner userId={user?.id} vocabIds={vocabIds} />
 
         <div>
           <h3 className="text-sm font-semibold mb-3">퀴즈 유형</h3>

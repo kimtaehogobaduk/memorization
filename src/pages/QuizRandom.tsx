@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuizSound } from "@/hooks/useQuizSound";
 import { Header } from "@/components/layout/Header";
@@ -15,6 +15,13 @@ import { cn } from "@/lib/utils";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
 import { answersMatch } from "@/lib/answerMatching";
+import {
+  buildQuizScopeKey,
+  clearActiveQuizSession,
+  getActiveQuizSession,
+  resolveVocabDisplayInfo,
+  saveActiveQuizSession,
+} from "@/lib/quizSessionStorage";
 
 interface Word {
   id: string;
@@ -34,6 +41,7 @@ interface QuestionPlan {
 const QuizRandom = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const { playCorrectSound, playIncorrectSound } = useQuizSound();
@@ -57,7 +65,15 @@ const QuizRandom = () => {
   const [timer, setTimer] = useState(0);
   const [fontSize, setFontSize] = useState<'small' | 'medium' | 'large'>('medium');
   const inputRef = useRef<HTMLInputElement>(null);
-  const startTimeRef = useRef<number | null>(null);
+  const elapsedSecondsRef = useRef(0);
+  const timerRef = useRef(0);
+  const skipNextQuestionResetRef = useRef(false);
+  const awaitingAdvanceRef = useRef(false);
+  const completedRef = useRef(false);
+  const vocabDisplayRef = useRef<{ vocabularyName: string; chapterName: string | null }>({
+    vocabularyName: "단어장",
+    chapterName: null,
+  });
 
   const isRandom = searchParams.get("random") === "true";
   const answerDelay = parseFloat(searchParams.get("delay") || "2");
@@ -67,8 +83,83 @@ const QuizRandom = () => {
   const isRetry = searchParams.get("retry") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
   const idsParam = searchParams.get("ids");
-  const vocabIds = idsParam ? idsParam.split(",") : [id];
+  const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const questionCountParam = searchParams.get("count");
+
+  const scopeKey = buildQuizScopeKey({
+    quizType: "random",
+    vocabIds,
+    chapterId,
+    isRetry,
+    incorrectIds,
+    variant: `${choiceCount}:${questionCountParam || "all"}`,
+  });
+  const resumeUrl = `${location.pathname}${location.search}`;
+
+  const navigateToResult = (finalScore: number, finalIncorrect: Word[], totalQuestions: number, elapsedSeconds: number) => {
+    completedRef.current = true;
+    clearActiveQuizSession(user?.id, scopeKey);
+    const params = new URLSearchParams({
+      score: finalScore.toString(),
+      total: totalQuestions.toString(),
+      incorrect: encodeURIComponent(JSON.stringify(finalIncorrect)),
+      quizType: "random",
+      choices: choiceCount.toString(),
+      delay: answerDelay.toString(),
+      time: elapsedSeconds.toString(),
+    });
+    if (chapterId) params.append("chapter", chapterId);
+    if (vocabIds.length > 1 || !id) {
+      params.append("ids", vocabIds.join(","));
+      navigate(`/quiz/result?${params.toString()}`, { replace: true });
+    } else {
+      navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
+    }
+  };
+
+  const persistSnapshot = (overrides?: Partial<{
+    words: Word[];
+    plan: QuestionPlan[];
+    currentIndex: number;
+    choices: string[];
+    userAnswer: string;
+    score: number;
+    incorrectWords: Word[];
+    answeredCount: number;
+    questionTimer: number;
+    pendingCompletion: boolean;
+  }>) => {
+    const activePlan = overrides?.plan ?? plan;
+    const activeWords = overrides?.words ?? words;
+    if (completedRef.current || activePlan.length === 0) return;
+    const idx = overrides?.currentIndex ?? currentIndex;
+    saveActiveQuizSession(user?.id, {
+      version: 1,
+      scopeKey,
+      userKey: user?.id || "guest",
+      quizType: "random",
+      vocabId: vocabIds.length > 1 || !id ? null : id,
+      vocabIds,
+      isMultiVocab: vocabIds.length > 1 || !id,
+      vocabularyName: vocabDisplayRef.current.vocabularyName,
+      chapterId: chapterId || null,
+      chapterName: vocabDisplayRef.current.chapterName,
+      resumeUrl,
+      updatedAt: Date.now(),
+      totalCount: activePlan.length,
+      answeredCount: overrides?.answeredCount ?? idx,
+      score: overrides?.score ?? score,
+      incorrectWords: overrides?.incorrectWords ?? incorrectWords,
+      elapsedSeconds: elapsedSecondsRef.current,
+      questionTimer: overrides?.questionTimer ?? timerRef.current,
+      pendingCompletion: overrides?.pendingCompletion,
+      words: activeWords,
+      plan: activePlan,
+      currentIndex: idx,
+      choices: overrides?.choices ?? choices,
+      userAnswer: overrides?.userAnswer ?? userAnswer,
+    });
+  };
 
   useEffect(() => {
     if (!authLoading && (id || (vocabIds && vocabIds.length > 0))) {
@@ -134,7 +225,80 @@ const QuizRandom = () => {
     try {
       setLoading(true);
 
-      const loadedWords = await loadWordsWithOffline(user?.id, vocabIds);
+      const saved = getActiveQuizSession(user?.id, scopeKey);
+      if (saved && saved.plan && saved.plan.length > 0) {
+        vocabDisplayRef.current = {
+          vocabularyName: saved.vocabularyName || "단어장",
+          chapterName: saved.chapterName ?? null,
+        };
+        const restoredWords: Word[] = (saved.words || []).map(w => ({
+          id: w.id,
+          word: w.word,
+          meaning: w.meaning,
+          part_of_speech: w.part_of_speech ?? null,
+        }));
+        const restoredPlan: QuestionPlan[] = saved.plan.map(p => ({
+          word: {
+            id: p.word.id,
+            word: p.word.word,
+            meaning: p.word.meaning,
+            part_of_speech: p.word.part_of_speech ?? null,
+          },
+          type: p.type,
+          questionDirection: p.questionDirection,
+        }));
+        const restoredIncorrect: Word[] = (saved.incorrectWords || []).map(w => ({
+          id: w.id,
+          word: w.word,
+          meaning: w.meaning,
+          part_of_speech: w.part_of_speech ?? null,
+        }));
+
+        if (saved.pendingCompletion) {
+          navigateToResult(
+            saved.score || 0,
+            restoredIncorrect,
+            restoredPlan.length,
+            saved.elapsedSeconds || 0,
+          );
+          return;
+        }
+
+        const restoredIdx = Math.min(Math.max(0, saved.currentIndex ?? 0), restoredPlan.length - 1);
+        const restoredItem = restoredPlan[restoredIdx];
+        const restoredChoices = Array.isArray(saved.choices) ? saved.choices : [];
+        const restoredQuestionTimer = saved.questionTimer || 0;
+
+        elapsedSecondsRef.current = saved.elapsedSeconds || 0;
+        timerRef.current = restoredQuestionTimer;
+        setTimer(restoredQuestionTimer);
+        setScore(saved.score || 0);
+        setIncorrectWords(restoredIncorrect);
+        setUserAnswer(saved.userAnswer || "");
+
+        if (
+          (restoredItem.type === "multiple" && restoredChoices.length > 0) ||
+          restoredItem.type === "writing"
+        ) {
+          skipNextQuestionResetRef.current = true;
+          if (restoredItem.type === "multiple") {
+            setChoices(restoredChoices);
+          }
+        }
+
+        setWords(restoredWords.length > 0 ? restoredWords : restoredPlan.map(p => p.word));
+        setCurrentIndex(restoredIdx);
+        setPlan(restoredPlan);
+        setLoading(false);
+        return;
+      }
+
+      const [loadedWords, displayInfo] = await Promise.all([
+        loadWordsWithOffline(user?.id, vocabIds),
+        resolveVocabDisplayInfo(user?.id, vocabIds, chapterId),
+      ]);
+      vocabDisplayRef.current = displayInfo;
+
       let wordsData = loadedWords.map(word => ({
         id: word.id,
         word: word.word,
@@ -175,62 +339,130 @@ const QuizRandom = () => {
   // Generate choices when index changes for multiple choice questions
   useEffect(() => {
     if (plan.length > 0 && currentIndex < plan.length) {
+      awaitingAdvanceRef.current = false;
+      if (skipNextQuestionResetRef.current) {
+        skipNextQuestionResetRef.current = false;
+        setTimeout(() => inputRef.current?.focus(), 100);
+        return;
+      }
       const current = plan[currentIndex];
+      let nextChoices: string[] = [];
       if (current.type === "multiple") {
-        generateChoices(current);
+        nextChoices = generateChoices(current);
+      } else {
+        setChoices([]);
       }
       setSelectedAnswer(null);
       setUserAnswer("");
       setIsSubmitted(false);
       setIsCorrect(null);
       setTimer(0);
-      if (startTimeRef.current === null) startTimeRef.current = Date.now();
+      timerRef.current = 0;
+      persistSnapshot({
+        words,
+        plan,
+        currentIndex,
+        choices: nextChoices,
+        userAnswer: "",
+        answeredCount: currentIndex,
+        questionTimer: 0,
+      });
       setTimeout(() => inputRef.current?.focus(), 100);
     }
   }, [currentIndex, plan]);
 
+  useEffect(() => {
+    timerRef.current = timer;
+  }, [timer]);
+
   // Timer
   useEffect(() => {
     if (selectedAnswer === null && !isSubmitted && plan.length > 0) {
-      const interval = setInterval(() => setTimer(prev => prev + 1), 1000);
+      const interval = setInterval(() => {
+        if (!document.hidden) {
+          elapsedSecondsRef.current += 1;
+          setTimer(prev => {
+            const next = prev + 1;
+            timerRef.current = next;
+            return next;
+          });
+        }
+      }, 1000);
       return () => clearInterval(interval);
     }
   }, [selectedAnswer, isSubmitted, plan]);
 
-  const generateChoices = (current: QuestionPlan) => {
+  useEffect(() => {
+    if (plan.length > 0 && selectedAnswer === null && !isSubmitted && !completedRef.current && !awaitingAdvanceRef.current) {
+      persistSnapshot();
+    }
+  }, [userAnswer]);
+
+  const latestFlushRef = useRef<() => void>(() => {});
+  latestFlushRef.current = () => {
+    if (plan.length > 0 && selectedAnswer === null && !isSubmitted && !completedRef.current && !awaitingAdvanceRef.current) {
+      persistSnapshot();
+    }
+  };
+
+  useEffect(() => {
+    const handleFlush = () => latestFlushRef.current();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") handleFlush();
+    };
+    window.addEventListener("pagehide", handleFlush);
+    window.addEventListener("beforeunload", handleFlush);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      handleFlush();
+      window.removeEventListener("pagehide", handleFlush);
+      window.removeEventListener("beforeunload", handleFlush);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  const generateChoices = (current: QuestionPlan): string[] => {
     const correctAnswer = current.questionDirection === "meaning-to-word" ? current.word.word : current.word.meaning;
     const otherWords = words.filter(w => w.id !== current.word.id);
     const shuffled = otherWords.sort(() => Math.random() - 0.5);
     const wrongChoices = shuffled
       .slice(0, choiceCount - 1)
       .map(w => current.questionDirection === "meaning-to-word" ? w.word : w.meaning);
-    setChoices([correctAnswer, ...wrongChoices].sort(() => Math.random() - 0.5));
+    const generated = [correctAnswer, ...wrongChoices].sort(() => Math.random() - 0.5);
+    setChoices(generated);
+    return generated;
   };
 
-  const goNext = (correct: boolean, currentWord: Word) => {
+  const goNext = (nextScore: number, nextIncorrect: Word[]) => {
+    awaitingAdvanceRef.current = true;
+    if (currentIndex < plan.length - 1) {
+      persistSnapshot({
+        currentIndex: currentIndex + 1,
+        choices: [],
+        userAnswer: "",
+        score: nextScore,
+        incorrectWords: nextIncorrect,
+        answeredCount: currentIndex + 1,
+        questionTimer: 0,
+      });
+    } else {
+      persistSnapshot({
+        currentIndex,
+        choices: [],
+        userAnswer: "",
+        score: nextScore,
+        incorrectWords: nextIncorrect,
+        answeredCount: plan.length,
+        questionTimer: 0,
+        pendingCompletion: true,
+      });
+    }
+
     setTimeout(() => {
       if (currentIndex < plan.length - 1) {
         setCurrentIndex(currentIndex + 1);
       } else {
-        const finalScore = score + (correct ? 1 : 0);
-        const finalIncorrect = correct ? incorrectWords : [...incorrectWords, currentWord];
-        const elapsedTime = startTimeRef.current ? Math.round((Date.now() - startTimeRef.current) / 1000) : 0;
-        const params = new URLSearchParams({
-          score: finalScore.toString(),
-          total: plan.length.toString(),
-          incorrect: encodeURIComponent(JSON.stringify(finalIncorrect)),
-          quizType: "random",
-          choices: choiceCount.toString(),
-          delay: answerDelay.toString(),
-          time: elapsedTime.toString(),
-        });
-        if (chapterId) params.append("chapter", chapterId);
-        if (vocabIds.length > 1 || !id) {
-          params.append("ids", vocabIds.join(","));
-          navigate(`/quiz/result?${params.toString()}`);
-        } else {
-          navigate(`/quiz/${id}/result?${params.toString()}`);
-        }
+        navigateToResult(nextScore, nextIncorrect, plan.length, elapsedSecondsRef.current);
       }
     }, answerDelay * 1000);
   };
@@ -244,9 +476,12 @@ const QuizRandom = () => {
 
     setSelectedAnswer(answer);
     setIsCorrect(correct);
-    if (correct) { playCorrectSound(); setScore(s => s + 1); }
-    else { playIncorrectSound(); setIncorrectWords(prev => [...prev, current.word]); }
-    goNext(correct, current.word);
+    const nextScore = correct ? score + 1 : score;
+    const nextIncorrect = correct ? incorrectWords : [...incorrectWords, current.word];
+
+    if (correct) { playCorrectSound(); setScore(nextScore); }
+    else { playIncorrectSound(); setIncorrectWords(nextIncorrect); }
+    goNext(nextScore, nextIncorrect);
   };
 
   // Writing answer
@@ -258,9 +493,12 @@ const QuizRandom = () => {
 
     setIsSubmitted(true);
     setIsCorrect(correct);
-    if (correct) { playCorrectSound(); setScore(s => s + 1); }
-    else { playIncorrectSound(); setIncorrectWords(prev => [...prev, current.word]); }
-    goNext(correct, current.word);
+    const nextScore = correct ? score + 1 : score;
+    const nextIncorrect = correct ? incorrectWords : [...incorrectWords, current.word];
+
+    if (correct) { playCorrectSound(); setScore(nextScore); }
+    else { playIncorrectSound(); setIncorrectWords(nextIncorrect); }
+    goNext(nextScore, nextIncorrect);
   };
 
   if (loading) {
@@ -302,7 +540,19 @@ const QuizRandom = () => {
 
   return (
     <div className="min-h-screen bg-background">
-      <Header title="랜덤 퀴즈" showBack onBack={() => navigate(`/quiz/${id}`)} />
+      <Header
+        title="랜덤 퀴즈"
+        showBack
+        onBack={() =>
+          navigate(
+            vocabIds.length > 1 || !id
+              ? idsParam
+                ? `/quiz/multi?ids=${idsParam}`
+                : "/vocabularies"
+              : `/quiz/${id}`
+          )
+        }
+      />
       <div className="max-w-screen-xl mx-auto px-4 py-6">
         {/* Progress */}
         <div className="mb-6">

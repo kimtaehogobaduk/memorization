@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, useLocation } from "react-router-dom";
+import { useAuth } from "@/hooks/useAuth";
 import { Header } from "@/components/layout/Header";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -12,12 +13,21 @@ import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords } from "@/utils/localVocabHelper";
 import { useQuizSound } from "@/hooks/useQuizSound";
 import { apiGradeSentence } from "@/services/api";
+import {
+  buildQuizScopeKey,
+  clearActiveQuizSession,
+  getActiveQuizSession,
+  resolveVocabDisplayInfo,
+  saveActiveQuizSession,
+} from "@/lib/quizSessionStorage";
 
 interface Word { id: string; word: string; meaning: string; }
 
 const QuizSentence = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const { playCorrectSound, playIncorrectSound } = useQuizSound();
 
@@ -29,25 +39,142 @@ const QuizSentence = () => {
   const [score, setScore] = useState(0);
   const [incorrectWords, setIncorrectWords] = useState<Word[]>([]);
   const [loading, setLoading] = useState(true);
-  const startTimeRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    if (words.length > 0 && startTimeRef.current === null) startTimeRef.current = Date.now();
-  }, [words]);
+  const elapsedSecondsRef = useRef(0);
+  const completedRef = useRef(false);
+  const vocabDisplayRef = useRef<{ vocabularyName: string; chapterName: string | null }>({
+    vocabularyName: "단어장",
+    chapterName: null,
+  });
 
   const isRandom = searchParams.get("random") === "true";
   const chapterId = searchParams.get("chapter");
   const isRetry = searchParams.get("retry") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
   const idsParam = searchParams.get("ids");
-  const vocabIds = idsParam ? idsParam.split(",") : [id];
+  const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const questionCountParam = searchParams.get("count");
 
-  useEffect(() => { loadWords(); }, [id, idsParam]);
+  const scopeKey = buildQuizScopeKey({
+    quizType: "sentence",
+    vocabIds,
+    chapterId,
+    isRetry,
+    incorrectIds,
+    variant: questionCountParam || "all",
+  });
+  const resumeUrl = `${location.pathname}${location.search}`;
+
+  const persistSnapshot = (overrides?: Partial<{
+    words: Word[];
+    currentIndex: number;
+    sentence: string;
+    sentenceResult: { correct: boolean; reason: string } | null;
+    score: number;
+    incorrectWords: Word[];
+    answeredCount: number;
+  }>) => {
+    const activeWords = overrides?.words ?? words;
+    if (completedRef.current || activeWords.length === 0) return;
+    const idx = overrides?.currentIndex ?? currentIndex;
+    const activeRes = overrides?.sentenceResult !== undefined ? overrides.sentenceResult : result;
+    saveActiveQuizSession(user?.id, {
+      version: 1,
+      scopeKey,
+      userKey: user?.id || "guest",
+      quizType: "sentence",
+      vocabId: vocabIds.length > 1 || !id ? null : id,
+      vocabIds,
+      isMultiVocab: vocabIds.length > 1 || !id,
+      vocabularyName: vocabDisplayRef.current.vocabularyName,
+      chapterId: chapterId || null,
+      chapterName: vocabDisplayRef.current.chapterName,
+      resumeUrl,
+      updatedAt: Date.now(),
+      totalCount: activeWords.length,
+      answeredCount: overrides?.answeredCount ?? (idx + (activeRes ? 1 : 0)),
+      score: overrides?.score ?? score,
+      incorrectWords: overrides?.incorrectWords ?? incorrectWords,
+      elapsedSeconds: elapsedSecondsRef.current,
+      words: activeWords,
+      currentIndex: idx,
+      sentence: overrides?.sentence ?? sentence,
+      sentenceResult: activeRes,
+    });
+  };
+
+  useEffect(() => {
+    if (words.length > 0 && !loading) {
+      const interval = setInterval(() => {
+        if (!document.hidden && !result) {
+          elapsedSecondsRef.current += 1;
+        }
+      }, 1000);
+      return () => clearInterval(interval);
+    }
+  }, [words.length, loading, result]);
+
+  useEffect(() => {
+    if (words.length > 0 && !completedRef.current) {
+      persistSnapshot();
+    }
+  }, [words, currentIndex, sentence, result, score, incorrectWords, user?.id]);
+
+  const latestFlushRef = useRef<() => void>(() => {});
+  latestFlushRef.current = () => {
+    if (words.length > 0 && !completedRef.current) {
+      persistSnapshot();
+    }
+  };
+
+  useEffect(() => {
+    const handleFlush = () => latestFlushRef.current();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") handleFlush();
+    };
+    window.addEventListener("pagehide", handleFlush);
+    window.addEventListener("beforeunload", handleFlush);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      handleFlush();
+      window.removeEventListener("pagehide", handleFlush);
+      window.removeEventListener("beforeunload", handleFlush);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authLoading && vocabIds.length > 0) {
+      loadWords();
+    }
+  }, [id, idsParam, authLoading]);
 
   const loadWords = async () => {
     try {
       setLoading(true);
+
+      const saved = getActiveQuizSession(user?.id, scopeKey);
+      if (saved && saved.words && saved.words.length > 0) {
+        vocabDisplayRef.current = {
+          vocabularyName: saved.vocabularyName || "단어장",
+          chapterName: saved.chapterName ?? null,
+        };
+        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning }));
+        const restoredIdx = Math.min(Math.max(0, saved.currentIndex ?? 0), restoredWords.length - 1);
+        elapsedSecondsRef.current = saved.elapsedSeconds || 0;
+        setScore(saved.score || 0);
+        setIncorrectWords((saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
+        setSentence(saved.sentence || "");
+        setResult(saved.sentenceResult ?? null);
+        setCurrentIndex(restoredIdx);
+        setWords(restoredWords);
+        setLoading(false);
+        return;
+      }
+
+      const displayInfo = await resolveVocabDisplayInfo(user?.id, vocabIds, chapterId);
+      vocabDisplayRef.current = displayInfo;
+
       const hasLocal = vocabIds.some(vid => vid && isLocalVocab(vid));
       let wordsData: Word[] = [];
       if (hasLocal) {
@@ -71,6 +198,17 @@ const QuizSentence = () => {
         if (!isNaN(c) && c > 0) wordsData = wordsData.slice(0, c);
       }
       setWords(wordsData);
+      if (wordsData.length > 0) {
+        persistSnapshot({
+          words: wordsData,
+          currentIndex: 0,
+          sentence: "",
+          sentenceResult: null,
+          score: 0,
+          incorrectWords: [],
+          answeredCount: 0,
+        });
+      }
     } catch (e) {
       console.error(e);
       toast.error("단어를 불러오는데 실패했습니다.");
@@ -85,9 +223,18 @@ const QuizSentence = () => {
     setIsChecking(true);
     try {
       const res = await apiGradeSentence(cw.word, cw.meaning, sentence.trim()) as { correct: boolean; reason: string; fallback?: boolean };
-      setResult({ correct: res.correct, reason: res.reason });
-      if (res.correct) { playCorrectSound(); setScore(s => s + 1); }
-      else { playIncorrectSound(); setIncorrectWords(prev => [...prev, cw]); }
+      const gradedResult = { correct: res.correct, reason: res.reason };
+      setResult(gradedResult);
+      const nextScore = res.correct ? score + 1 : score;
+      const nextIncorrect = res.correct ? incorrectWords : [...incorrectWords, cw];
+      if (res.correct) { playCorrectSound(); setScore(nextScore); }
+      else { playIncorrectSound(); setIncorrectWords(nextIncorrect); }
+      persistSnapshot({
+        sentenceResult: gradedResult,
+        score: nextScore,
+        incorrectWords: nextIncorrect,
+        answeredCount: currentIndex + 1,
+      });
     } catch (e) {
       console.error(e);
       toast.error("채점에 실패했습니다. 다시 시도해주세요.");
@@ -99,24 +246,32 @@ const QuizSentence = () => {
   const handleNext = () => {
     if (!result) return;
     if (currentIndex < words.length - 1) {
-      setCurrentIndex(currentIndex + 1);
+      const nextIdx = currentIndex + 1;
+      setCurrentIndex(nextIdx);
       setSentence("");
       setResult(null);
+      persistSnapshot({
+        currentIndex: nextIdx,
+        sentence: "",
+        sentenceResult: null,
+        answeredCount: nextIdx,
+      });
     } else {
-      const elapsedTime = startTimeRef.current ? Math.round((Date.now() - startTimeRef.current) / 1000) : 0;
+      completedRef.current = true;
+      clearActiveQuizSession(user?.id, scopeKey);
       const params = new URLSearchParams({
         score: score.toString(),
         total: words.length.toString(),
         incorrect: encodeURIComponent(JSON.stringify(incorrectWords)),
         quizType: "sentence",
-        time: elapsedTime.toString(),
+        time: elapsedSecondsRef.current.toString(),
       });
       if (chapterId) params.append("chapter", chapterId);
       if (vocabIds.length > 1 || !id) {
         params.append("ids", vocabIds.join(","));
-        navigate(`/quiz/result?${params.toString()}`);
+        navigate(`/quiz/result?${params.toString()}`, { replace: true });
       } else {
-        navigate(`/quiz/${id}/result?${params.toString()}`);
+        navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
       }
     }
   };
@@ -124,12 +279,19 @@ const QuizSentence = () => {
   if (loading) {
     return <div className="min-h-screen flex items-center justify-center"><Loader2 className="w-10 h-10 animate-spin" /></div>;
   }
+  const backToQuizSetupUrl =
+    vocabIds.length > 1 || !id
+      ? idsParam
+        ? `/quiz/multi?ids=${idsParam}`
+        : "/vocabularies"
+      : `/quiz/${id}`;
+
   if (words.length === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center">
           <p className="mb-4">퀴즈할 단어가 없습니다.</p>
-          <Button onClick={() => navigate(`/quiz/${id}`)}>돌아가기</Button>
+          <Button onClick={() => navigate(backToQuizSetupUrl)}>돌아가기</Button>
         </div>
       </div>
     );
@@ -140,7 +302,7 @@ const QuizSentence = () => {
 
   return (
     <div className="min-h-screen bg-background">
-      <Header title="문장 작성 퀴즈" showBack onBack={() => navigate(`/quiz/${id}`)} />
+      <Header title="문장 작성 퀴즈" showBack onBack={() => navigate(backToQuizSetupUrl)} />
       <div className="max-w-screen-md mx-auto px-4 py-6">
         <div className="mb-6">
           <div className="flex items-center justify-between mb-2">

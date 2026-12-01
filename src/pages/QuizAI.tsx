@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuizSound } from "@/hooks/useQuizSound";
 import { Header } from "@/components/layout/Header";
@@ -12,6 +12,13 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { apiGenerateAIQuiz } from "@/services/api";
 import { cn } from "@/lib/utils";
+import {
+  buildQuizScopeKey,
+  clearActiveQuizSession,
+  getActiveQuizSession,
+  resolveVocabDisplayInfo,
+  saveActiveQuizSession,
+} from "@/lib/quizSessionStorage";
 
 interface AIQuestion {
   id: string;
@@ -34,7 +41,8 @@ interface Word {
 const QuizAI = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
-  const { user } = useAuth();
+  const location = useLocation();
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const { playCorrectSound, playIncorrectSound } = useQuizSound();
 
@@ -45,7 +53,14 @@ const QuizAI = () => {
   const [loading, setLoading] = useState(true);
   const [loadingMessage, setLoadingMessage] = useState("AI가 문제를 만들고 있어요...");
   const [timer, setTimer] = useState(0);
-  const startTimeRef = useRef<number | null>(null);
+  const elapsedSecondsRef = useRef(0);
+  const timerRef = useRef(0);
+  const awaitingAdvanceRef = useRef(false);
+  const completedRef = useRef(false);
+  const vocabDisplayRef = useRef<{ vocabularyName: string; chapterName: string | null }>({
+    vocabularyName: "단어장",
+    chapterName: null,
+  });
   const [results, setResults] = useState<Array<{
     question: AIQuestion;
     selectedIndex: number;
@@ -56,36 +71,190 @@ const QuizAI = () => {
   const customRequest = searchParams.get("customRequest") || "";
   const chapterId = searchParams.get("chapter");
   const answerDelay = parseFloat(searchParams.get("delay") || "2");
+  const idsParam = searchParams.get("ids");
+  const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
+  const isMultiVocab = vocabIds.length > 1 || !id;
+
+  const scopeKey = buildQuizScopeKey({
+    quizType: "ai",
+    vocabIds,
+    chapterId,
+    variant: `${difficulty}:${customRequest}`,
+  });
+  const resumeUrl = `${location.pathname}${location.search}`;
+
+  const navigateToAIResult = (
+    finalScore: number,
+    totalQuestions: number,
+    finalResults: Array<{ question: AIQuestion; selectedIndex: number; isCorrect: boolean }>,
+    elapsedSeconds: number,
+  ) => {
+    completedRef.current = true;
+    clearActiveQuizSession(user?.id, scopeKey);
+    sessionStorage.setItem("aiQuizResults", JSON.stringify(finalResults));
+    const params = new URLSearchParams({
+      score: finalScore.toString(),
+      total: totalQuestions.toString(),
+      difficulty,
+      time: elapsedSeconds.toString(),
+    });
+    if (chapterId) params.append("chapter", chapterId);
+    if (isMultiVocab) {
+      params.append("ids", vocabIds.join(","));
+      navigate(`/quiz/multi/ai-result?${params.toString()}`, { replace: true });
+    } else {
+      navigate(`/quiz/${id}/ai-result?${params.toString()}`, { replace: true });
+    }
+  };
+
+  const persistSnapshot = (overrides?: Partial<{
+    questions: AIQuestion[];
+    currentIndex: number;
+    score: number;
+    results: Array<{ question: AIQuestion; selectedIndex: number; isCorrect: boolean }>;
+    answeredCount: number;
+    questionTimer: number;
+    pendingCompletion: boolean;
+  }>) => {
+    const activeQuestions = overrides?.questions ?? questions;
+    if (completedRef.current || activeQuestions.length === 0) return;
+    const activeResults = overrides?.results ?? results;
+    const idx = overrides?.currentIndex ?? currentIndex;
+    const incorrectWords = activeResults
+      .filter(r => !r.isCorrect)
+      .map(r => ({ id: r.question.wordId, word: r.question.question, meaning: "" }));
+
+    saveActiveQuizSession(user?.id, {
+      version: 1,
+      scopeKey,
+      userKey: user?.id || "guest",
+      quizType: "ai",
+      vocabId: isMultiVocab ? null : id || null,
+      vocabIds,
+      isMultiVocab,
+      vocabularyName: vocabDisplayRef.current.vocabularyName,
+      chapterId: chapterId || null,
+      chapterName: vocabDisplayRef.current.chapterName,
+      resumeUrl,
+      updatedAt: Date.now(),
+      totalCount: activeQuestions.length,
+      answeredCount: overrides?.answeredCount ?? activeResults.length,
+      score: overrides?.score ?? score,
+      incorrectWords,
+      elapsedSeconds: elapsedSecondsRef.current,
+      questionTimer: overrides?.questionTimer ?? timerRef.current,
+      pendingCompletion: overrides?.pendingCompletion,
+      currentIndex: idx,
+      aiQuestions: activeQuestions,
+      aiResults: activeResults,
+      aiDifficulty: difficulty,
+    });
+  };
 
   useEffect(() => {
-    if (id && user) loadAndGenerate();
-  }, [id, user]);
+    if (!authLoading && user && vocabIds.length > 0) {
+      loadAndGenerate();
+    }
+  }, [id, idsParam, user?.id, authLoading]);
+
+  useEffect(() => {
+    timerRef.current = timer;
+  }, [timer]);
 
   useEffect(() => {
     if (selectedAnswer === null && questions.length > 0) {
-      if (startTimeRef.current === null) startTimeRef.current = Date.now();
-      const interval = setInterval(() => setTimer(prev => prev + 1), 1000);
+      const interval = setInterval(() => {
+        if (!document.hidden) {
+          elapsedSecondsRef.current += 1;
+          setTimer(prev => {
+            const next = prev + 1;
+            timerRef.current = next;
+            return next;
+          });
+        }
+      }, 1000);
       return () => clearInterval(interval);
     }
   }, [selectedAnswer, questions]);
 
+  const latestFlushRef = useRef<() => void>(() => {});
+  latestFlushRef.current = () => {
+    if (questions.length > 0 && selectedAnswer === null && !completedRef.current && !awaitingAdvanceRef.current) {
+      persistSnapshot();
+    }
+  };
+
+  useEffect(() => {
+    const handleFlush = () => latestFlushRef.current();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") handleFlush();
+    };
+    window.addEventListener("pagehide", handleFlush);
+    window.addEventListener("beforeunload", handleFlush);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      handleFlush();
+      window.removeEventListener("pagehide", handleFlush);
+      window.removeEventListener("beforeunload", handleFlush);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+
   const loadAndGenerate = async () => {
     try {
       setLoading(true);
+
+      const saved = getActiveQuizSession(user?.id, scopeKey);
+      if (saved && saved.aiQuestions && saved.aiQuestions.length > 0) {
+        vocabDisplayRef.current = {
+          vocabularyName: saved.vocabularyName || "단어장",
+          chapterName: saved.chapterName ?? null,
+        };
+        const restoredQuestions = saved.aiQuestions;
+        const restoredResults = saved.aiResults || [];
+        if (saved.pendingCompletion) {
+          navigateToAIResult(
+            saved.score || 0,
+            restoredQuestions.length,
+            restoredResults,
+            saved.elapsedSeconds || 0,
+          );
+          return;
+        }
+        const restoredIdx = Math.min(Math.max(0, saved.currentIndex ?? 0), restoredQuestions.length - 1);
+        const restoredQuestionTimer = saved.questionTimer || 0;
+        elapsedSecondsRef.current = saved.elapsedSeconds || 0;
+        timerRef.current = restoredQuestionTimer;
+        setTimer(restoredQuestionTimer);
+        setScore(saved.score || 0);
+        setResults(restoredResults);
+        setCurrentIndex(restoredIdx);
+        setQuestions(restoredQuestions);
+        setLoading(false);
+        return;
+      }
+
       setLoadingMessage("단어를 불러오는 중...");
 
-      let query = supabase
-        .from("words")
-        .select("id, word, meaning, part_of_speech, example")
-        .eq("vocabulary_id", id)
-        .limit(30);
+      const [displayInfo, queryResult] = await Promise.all([
+        resolveVocabDisplayInfo(user?.id, vocabIds, chapterId),
+        (() => {
+          let query = supabase
+            .from("words")
+            .select("id, word, meaning, part_of_speech, example")
+            .in("vocabulary_id", vocabIds)
+            .limit(30);
+          if (chapterId) query = query.eq("chapter_id", chapterId);
+          return query;
+        })(),
+      ]);
+      vocabDisplayRef.current = displayInfo;
 
-      if (chapterId) query = query.eq("chapter_id", chapterId);
-      const { data: words, error } = await query;
+      const { data: words, error } = queryResult;
       if (error) throw error;
       if (!words || words.length === 0) {
         toast.error("퀴즈할 단어가 없습니다.");
-        navigate(`/vocabularies/${id}`);
+        navigate(isMultiVocab ? "/vocabularies" : `/vocabularies/${id}`);
         return;
       }
 
@@ -97,10 +266,18 @@ const QuizAI = () => {
       if (!fnData?.questions?.length) throw new Error("문제 생성 실패");
 
       setQuestions(fnData.questions);
+      persistSnapshot({
+        questions: fnData.questions,
+        currentIndex: 0,
+        score: 0,
+        results: [],
+        answeredCount: 0,
+        questionTimer: 0,
+      });
     } catch (err) {
       console.error("AI quiz error:", err);
       toast.error("AI 퀴즈 생성에 실패했습니다. 다시 시도해주세요.");
-      navigate(`/quiz/${id}`);
+      navigate(isMultiVocab ? "/vocabularies" : `/quiz/${id}`);
     } finally {
       setLoading(false);
     }
@@ -108,40 +285,51 @@ const QuizAI = () => {
 
   const handleAnswer = (choiceIndex: number) => {
     if (selectedAnswer !== null) return;
+    awaitingAdvanceRef.current = true;
     const q = questions[currentIndex];
     const correct = choiceIndex === q.correctIndex;
 
     setSelectedAnswer(choiceIndex);
+    const nextScore = correct ? score + 1 : score;
+    const nextResults = [...results, { question: q, selectedIndex: choiceIndex, isCorrect: correct }];
+
     if (correct) {
       playCorrectSound();
-      setScore(s => s + 1);
+      setScore(nextScore);
     } else {
       playIncorrectSound();
     }
 
-    setResults(prev => [...prev, { question: q, selectedIndex: choiceIndex, isCorrect: correct }]);
+    setResults(nextResults);
+
+    if (currentIndex < questions.length - 1) {
+      persistSnapshot({
+        currentIndex: currentIndex + 1,
+        score: nextScore,
+        results: nextResults,
+        answeredCount: nextResults.length,
+        questionTimer: 0,
+      });
+    } else {
+      persistSnapshot({
+        currentIndex,
+        score: nextScore,
+        results: nextResults,
+        answeredCount: questions.length,
+        questionTimer: 0,
+        pendingCompletion: true,
+      });
+    }
 
     setTimeout(() => {
       if (currentIndex < questions.length - 1) {
+        awaitingAdvanceRef.current = false;
         setCurrentIndex(i => i + 1);
         setSelectedAnswer(null);
+        setTimer(0);
+        timerRef.current = 0;
       } else {
-        // Navigate to AI result page
-        const finalScore = score + (correct ? 1 : 0);
-        const finalResults = [...results, { question: q, selectedIndex: choiceIndex, isCorrect: correct }];
-
-        // Store results in sessionStorage since URL would be too long
-        sessionStorage.setItem("aiQuizResults", JSON.stringify(finalResults));
-
-        const elapsedTime = startTimeRef.current ? Math.round((Date.now() - startTimeRef.current) / 1000) : 0;
-        const params = new URLSearchParams({
-          score: finalScore.toString(),
-          total: questions.length.toString(),
-          difficulty,
-          time: elapsedTime.toString(),
-        });
-        if (chapterId) params.append("chapter", chapterId);
-        navigate(`/quiz/${id}/ai-result?${params.toString()}`);
+        navigateToAIResult(nextScore, questions.length, nextResults, elapsedSecondsRef.current);
       }
     }, answerDelay * 1000);
   };
@@ -190,7 +378,19 @@ const QuizAI = () => {
 
   return (
     <div className="min-h-screen bg-background">
-      <Header title="AI 퀴즈" showBack onBack={() => navigate(`/quiz/${id}`)} />
+      <Header
+        title="AI 퀴즈"
+        showBack
+        onBack={() =>
+          navigate(
+            isMultiVocab
+              ? idsParam
+                ? `/quiz/multi?ids=${idsParam}`
+                : "/vocabularies"
+              : `/quiz/${id}`
+          )
+        }
+      />
 
       <div className="max-w-screen-xl mx-auto px-4 py-6">
         <div className="mb-6">

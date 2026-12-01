@@ -7,6 +7,7 @@ import { BookOpen, Users, Sparkles, Heart, Trophy } from "lucide-react";
 import { motion } from "framer-motion";
 import junsuk01 from "@/assets/junsuk-01.png";
 import { InstallAppButton } from "@/components/InstallAppButton";
+import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 
 const Index = () => {
   const { user, loading } = useAuth();
@@ -94,6 +95,8 @@ const Index = () => {
             </div>
           </div>
         </motion.div>
+
+        <ResumeQuizBanner userId={user?.id} className="mb-6" />
 
         {/* Main Card */}
         <motion.div
