@@ -5,6 +5,8 @@ export interface LocalVocabulary {
   language: string;
   created_at: string;
   user_id: "local";
+  share_restriction?: "restricted_copy" | "full";
+  source_vocab_id?: string;
 }
 
 export interface LocalWord {

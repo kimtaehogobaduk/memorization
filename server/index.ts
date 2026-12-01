@@ -6,15 +6,20 @@ import { PORT } from "./config";
 import { handleDeleteUser, handleGetAdminUsers } from "./routes/admin";
 import {
   handleGetAdminSiteViews,
+  handleGetClonedRestrictions,
   handleGetLinkSharedVocabulary,
   handleGetPrivacySettings,
   handleGetShareLinkStatus,
+  handleGetSharePolicy,
+  handleGetSingleVocabRestriction,
   handleGetVocabViews,
   handleRecordSiteVisit,
   handleRecordVocabView,
+  handleRegisterClonedVocab,
   handleResolveShareToken,
   handleSyncShareLink,
   handleUpdatePrivacySettings,
+  handleUpdateSharePolicy,
   handleUpsertShareLink,
 } from "./routes/analytics";
 import { handleExtractVocabulary } from "./routes/extractVocabulary";
@@ -55,6 +60,11 @@ async function startServer() {
   app.post("/api/share-links/sync", handleSyncShareLink);
   app.get("/api/share-links/resolve/:token", handleResolveShareToken);
   app.get("/api/share-links/vocab/:vocabId", handleGetLinkSharedVocabulary);
+  app.get("/api/share-policy/:vocabId", handleGetSharePolicy);
+  app.post("/api/share-policy/:vocabId", handleUpdateSharePolicy);
+  app.post("/api/vocabularies/register-clone", handleRegisterClonedVocab);
+  app.get("/api/vocabularies/restrictions", handleGetClonedRestrictions);
+  app.get("/api/vocabularies/restriction/:vocabId", handleGetSingleVocabRestriction);
 
   app.post("/api/profile/avatar", handleUploadProfileAvatar);
   app.get("/api/avatars/:fileName", handleGetProfileAvatar);

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,12 @@ const Auth = () => {
   const [resendCooldown, setResendCooldown] = useState(0);
   const { signIn } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const rawRedirect = searchParams.get("redirect");
+  const postAuthTarget =
+    rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
+      ? rawRedirect
+      : "/";
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -85,7 +91,7 @@ const Auth = () => {
         }, { onConflict: "user_id,device_id" });
       }
       toast.success("회원가입 완료! 환영해요 🎉");
-      navigate("/");
+      navigate(postAuthTarget, { replace: true });
     } catch (err: any) {
       toast.error(err.message || "인증 실패");
     } finally { setLoading(false); }
@@ -109,7 +115,7 @@ const Auth = () => {
         // Trusted; update last_seen and proceed
         await supabase.from("trusted_devices").update({ last_seen_at: new Date().toISOString() }).eq("id", dev.id);
         toast.success("로그인 성공!");
-        navigate("/");
+        navigate(postAuthTarget, { replace: true });
         return;
       }
       // Not trusted: check user security preferences
@@ -134,7 +140,7 @@ const Auth = () => {
           }).catch(() => {});
         }
         toast.success("로그인 성공!");
-        navigate("/");
+        navigate(postAuthTarget, { replace: true });
         return;
       }
       // Verify required: send OTP
@@ -178,7 +184,7 @@ const Auth = () => {
         } catch { /* ignore */ }
       }
       toast.success("기기 인증 완료!");
-      navigate("/");
+      navigate(postAuthTarget, { replace: true });
     } catch (err: any) {
       toast.error(err.message || "인증 실패");
       // Sign out so unauthorized session doesn't leak

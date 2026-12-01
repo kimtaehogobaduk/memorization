@@ -6,6 +6,10 @@ import {
   getKstDateKey,
   readAnalyticsStore,
   updateAnalyticsStore,
+  type AnalyticsStoreData,
+  type ShareAccessScope,
+  type ShareLinkRecord,
+  type SharePermission,
 } from "../utils/analyticsStore";
 
 interface RequestActor {
@@ -14,6 +18,85 @@ interface RequestActor {
   userName: string | null;
   userEmail: string | null;
   isAdmin: boolean;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeSharePermission(
+  value: unknown,
+  fallback: SharePermission = "standard",
+): SharePermission {
+  if (value === "standard" || value === "restricted_copy" || value === "full") {
+    return value;
+  }
+  return fallback;
+}
+
+function normalizeAccessScope(
+  value: unknown,
+  fallback: ShareAccessScope = "anyone",
+): ShareAccessScope {
+  if (value === "anyone" || value === "invited") {
+    return value;
+  }
+  return fallback;
+}
+
+function normalizeInvitedEmails(value: unknown): string[] {
+  const rawList: string[] = Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : typeof value === "string"
+      ? value.split(/[\s,;]+/)
+      : [];
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of rawList) {
+    const cleaned = item.trim().toLowerCase();
+    if (!cleaned || !EMAIL_RE.test(cleaned) || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= 200) break;
+  }
+  return result;
+}
+
+function getEffectiveSharePermission(store: AnalyticsStoreData, vocabId: string): SharePermission {
+  const policyPerm = store.vocabSharePolicies[vocabId]?.sharePermission;
+  if (policyPerm) return normalizeSharePermission(policyPerm, "standard");
+  const linkPerm = store.shareLinks[vocabId]?.sharePermission;
+  if (linkPerm) return normalizeSharePermission(linkPerm, "standard");
+  return "standard";
+}
+
+function checkInvitedLinkAccess(
+  link: ShareLinkRecord,
+  actor: RequestActor,
+): { allowed: true } | { allowed: false; status: number; code: "AUTH_REQUIRED" | "NOT_INVITED"; error: string } {
+  if (link.accessScope !== "invited") {
+    return { allowed: true };
+  }
+  if (!actor.user) {
+    return {
+      allowed: false,
+      status: 401,
+      code: "AUTH_REQUIRED",
+      error: "이 단어장은 초대된 사용자만 볼 수 있습니다. 로그인해 주세요.",
+    };
+  }
+  if (actor.isAdmin || actor.user.id === link.ownerId) {
+    return { allowed: true };
+  }
+  const actorEmail = (actor.userEmail || actor.user.email || "").trim().toLowerCase();
+  if (actorEmail && link.invitedEmails.includes(actorEmail)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    status: 403,
+    code: "NOT_INVITED",
+    error: "초대된 이메일 계정이 아니어서 접근할 수 없습니다.",
+  };
 }
 
 async function resolveRequestActor(req: Request): Promise<RequestActor> {
@@ -142,7 +225,10 @@ export async function handleGetShareLinkStatus(req: Request, res: Response) {
     res.json({
       enabled: Boolean(existing?.enabled),
       token: existing?.enabled ? existing.token : null,
-      updatedAt: existing?.updatedAt || null,
+      accessScope: existing?.accessScope || "anyone",
+      invitedEmails: existing?.invitedEmails || [],
+      sharePermission: getEffectiveSharePermission(store, vocabId),
+      updatedAt: existing?.updatedAt || store.vocabSharePolicies[vocabId]?.updatedAt || null,
     });
   } catch (error) {
     console.error("get share link status error:", error);
@@ -158,6 +244,9 @@ export async function handleUpsertShareLink(req: Request, res: Response) {
     const vocabId = String(req.body?.vocabId || "").trim();
     const enabled = Boolean(req.body?.enabled);
     const regenerate = Boolean(req.body?.regenerate);
+    const hasAccessScope = req.body?.accessScope !== undefined;
+    const hasInvitedEmails = req.body?.invitedEmails !== undefined;
+    const hasSharePermission = req.body?.sharePermission !== undefined;
 
     if (!vocabId) return res.status(400).json({ error: "vocabId is required" });
 
@@ -199,28 +288,147 @@ export async function handleUpsertShareLink(req: Request, res: Response) {
       const prev = store.shareLinks[vocabId];
       const token = regenerate || !prev?.token ? generateShareToken() : prev.token;
       const now = new Date().toISOString();
-      const record = {
+      const fallbackPerm = getEffectiveSharePermission(store, vocabId);
+      const nextPermission = hasSharePermission
+        ? normalizeSharePermission(req.body?.sharePermission, fallbackPerm)
+        : fallbackPerm;
+      const nextAccessScope = hasAccessScope
+        ? normalizeAccessScope(req.body?.accessScope, prev?.accessScope || "anyone")
+        : prev?.accessScope || "anyone";
+      const nextInvitedEmails = hasInvitedEmails
+        ? normalizeInvitedEmails(req.body?.invitedEmails)
+        : prev?.invitedEmails || [];
+
+      const record: ShareLinkRecord = {
         token,
         vocabId,
         ownerId: actor.user!.id,
         enabled,
+        accessScope: nextAccessScope,
+        invitedEmails: nextInvitedEmails,
+        sharePermission: nextPermission,
         updatedAt: now,
         vocabulary: vocab as Record<string, unknown>,
         chapters: enabled ? chapters : prev?.chapters || [],
         words: enabled ? words : prev?.words || [],
       };
       store.shareLinks[vocabId] = record;
+      store.vocabSharePolicies[vocabId] = {
+        vocabId,
+        ownerId: actor.user!.id,
+        sharePermission: nextPermission,
+        updatedAt: now,
+      };
       return record;
     });
 
     res.json({
       enabled: updated.enabled,
       token: updated.enabled ? updated.token : null,
+      accessScope: updated.accessScope,
+      invitedEmails: updated.invitedEmails,
+      sharePermission: updated.sharePermission,
       updatedAt: updated.updatedAt,
     });
   } catch (error) {
     console.error("upsert share link error:", error);
     res.status(500).json({ error: "Failed to update share link" });
+  }
+}
+
+export async function handleGetSharePolicy(req: Request, res: Response) {
+  try {
+    const vocabId = String(req.params.vocabId || "").trim();
+    if (!vocabId) return res.status(400).json({ error: "vocabId is required" });
+
+    const token = String(req.query.token || req.headers["x-share-token"] || "").trim();
+    const actor = await resolveRequestActor(req);
+    const store = await readAnalyticsStore();
+    const link = store.shareLinks[vocabId];
+
+    const { data: vocab } = await actor.supabase
+      .from("vocabularies")
+      .select("id, user_id, is_public")
+      .eq("id", vocabId)
+      .maybeSingle();
+
+    const isOwner = Boolean(
+      actor.user && (vocab?.user_id === actor.user.id || link?.ownerId === actor.user.id),
+    );
+    const isPublic = Boolean(vocab?.is_public);
+    const hasValidLinkToken = Boolean(link?.enabled && token && link.token === token);
+
+    if (!isOwner && !actor.isAdmin && !isPublic) {
+      if (!hasValidLinkToken || !link) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      const accessCheck = checkInvitedLinkAccess(link, actor);
+      if (!accessCheck.allowed) {
+        return res.status(accessCheck.status).json({
+          code: accessCheck.code,
+          error: accessCheck.error,
+        });
+      }
+    }
+
+    res.json({
+      vocabId,
+      sharePermission: getEffectiveSharePermission(store, vocabId),
+      isOwner,
+      isPublic,
+      linkEnabled: Boolean(link?.enabled),
+      accessScope: link?.accessScope || "anyone",
+    });
+  } catch (error) {
+    console.error("get share policy error:", error);
+    res.status(500).json({ error: "Failed to load share policy" });
+  }
+}
+
+export async function handleUpdateSharePolicy(req: Request, res: Response) {
+  try {
+    const actor = await resolveRequestActor(req);
+    if (!actor.user) return res.status(401).json({ error: "Unauthorized" });
+
+    const vocabId = String(req.params.vocabId || "").trim();
+    if (!vocabId) return res.status(400).json({ error: "vocabId is required" });
+
+    const { data: vocab, error: vocabError } = await actor.supabase
+      .from("vocabularies")
+      .select("id, user_id")
+      .eq("id", vocabId)
+      .maybeSingle();
+
+    if (vocabError) throw vocabError;
+    if (!vocab) return res.status(404).json({ error: "Vocabulary not found" });
+    if (vocab.user_id !== actor.user.id) {
+      return res.status(403).json({ error: "Only the owner can update share permissions" });
+    }
+
+    const sharePermission = normalizeSharePermission(req.body?.sharePermission, "standard");
+    const now = new Date().toISOString();
+
+    await updateAnalyticsStore((store) => {
+      store.vocabSharePolicies[vocabId] = {
+        vocabId,
+        ownerId: actor.user!.id,
+        sharePermission,
+        updatedAt: now,
+      };
+      if (store.shareLinks[vocabId] && store.shareLinks[vocabId].ownerId === actor.user!.id) {
+        store.shareLinks[vocabId].sharePermission = sharePermission;
+        store.shareLinks[vocabId].updatedAt = now;
+      }
+    });
+
+    res.json({
+      vocabId,
+      sharePermission,
+      updatedAt: now,
+    });
+  } catch (error) {
+    console.error("update share policy error:", error);
+    res.status(500).json({ error: "Failed to update share permissions" });
   }
 }
 
@@ -278,6 +486,7 @@ export async function handleResolveShareToken(req: Request, res: Response) {
     const token = String(req.params.token || "").trim();
     if (!token) return res.status(404).json({ error: "Share link not found" });
 
+    const actor = await resolveRequestActor(req);
     const store = await readAnalyticsStore();
     const found = Object.values(store.shareLinks).find(
       (link) => link.enabled && link.token === token,
@@ -287,7 +496,20 @@ export async function handleResolveShareToken(req: Request, res: Response) {
       return res.status(404).json({ error: "Share link not found or disabled" });
     }
 
-    res.json({ vocabId: found.vocabId, token: found.token });
+    const accessCheck = checkInvitedLinkAccess(found, actor);
+    if (!accessCheck.allowed) {
+      return res.status(accessCheck.status).json({
+        code: accessCheck.code,
+        error: accessCheck.error,
+      });
+    }
+
+    res.json({
+      vocabId: found.vocabId,
+      token: found.token,
+      sharePermission: getEffectiveSharePermission(store, found.vocabId),
+      accessScope: found.accessScope,
+    });
   } catch (error) {
     console.error("resolve share token error:", error);
     res.status(500).json({ error: "Failed to resolve share link" });
@@ -302,20 +524,181 @@ export async function handleGetLinkSharedVocabulary(req: Request, res: Response)
       return res.status(403).json({ error: "Valid share token required" });
     }
 
+    const actor = await resolveRequestActor(req);
     const store = await readAnalyticsStore();
     const link = store.shareLinks[vocabId];
     if (!link || !link.enabled || link.token !== token) {
       return res.status(403).json({ error: "Invalid or disabled share link" });
     }
 
+    const accessCheck = checkInvitedLinkAccess(link, actor);
+    if (!accessCheck.allowed) {
+      return res.status(accessCheck.status).json({
+        code: accessCheck.code,
+        error: accessCheck.error,
+      });
+    }
+
     res.json({
       vocabulary: link.vocabulary,
       chapters: link.chapters,
       words: link.words,
+      sharePermission: getEffectiveSharePermission(store, vocabId),
+      accessScope: link.accessScope,
     });
   } catch (error) {
     console.error("get link shared vocab error:", error);
     res.status(500).json({ error: "Failed to load shared vocabulary" });
+  }
+}
+
+export async function handleRegisterClonedVocab(req: Request, res: Response) {
+  try {
+    const clonedVocabId = String(req.body?.clonedVocabId || "").trim();
+    const sourceVocabId = String(req.body?.sourceVocabId || "").trim();
+    const shareToken = typeof req.body?.shareToken === "string" ? req.body.shareToken.trim() : "";
+
+    if (!clonedVocabId || !sourceVocabId) {
+      return res.status(400).json({ error: "clonedVocabId and sourceVocabId are required" });
+    }
+
+    const actor = await resolveRequestActor(req);
+    const isLocalClone = clonedVocabId.startsWith("local_");
+
+    if (!isLocalClone && !actor.user) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+
+    const store = await readAnalyticsStore();
+    const link = store.shareLinks[sourceVocabId];
+    const validLinkToken = Boolean(link?.enabled && shareToken && link.token === shareToken);
+
+    const { data: sourceVocab } = await actor.supabase
+      .from("vocabularies")
+      .select("id, user_id, is_public")
+      .eq("id", sourceVocabId)
+      .maybeSingle();
+
+    const isPublicSource = Boolean(sourceVocab?.is_public);
+    if (!isPublicSource && !validLinkToken) {
+      return res.status(403).json({ error: "공유된 단어장만 내 단어장으로 옮길 수 있습니다." });
+    }
+
+    if (!isPublicSource && validLinkToken && link) {
+      const accessCheck = checkInvitedLinkAccess(link, actor);
+      if (!accessCheck.allowed) {
+        return res.status(accessCheck.status).json({
+          code: accessCheck.code,
+          error: accessCheck.error,
+        });
+      }
+    }
+
+    const sourcePermission = getEffectiveSharePermission(store, sourceVocabId);
+    if (sourcePermission === "standard") {
+      return res.status(403).json({
+        code: "COPY_NOT_ALLOWED",
+        error: "일반 단계로 공유된 단어장은 내 단어장으로 옮길 수 없습니다.",
+      });
+    }
+
+    if (!isLocalClone && actor.user) {
+      const { data: clonedVocab } = await actor.supabase
+        .from("vocabularies")
+        .select("id, user_id")
+        .eq("id", clonedVocabId)
+        .maybeSingle();
+
+      if (!clonedVocab || clonedVocab.user_id !== actor.user.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+    }
+
+    const now = new Date().toISOString();
+    await updateAnalyticsStore((s) => {
+      s.clonedVocabs[clonedVocabId] = {
+        clonedVocabId,
+        sourceVocabId,
+        recipientUserId: actor.user?.id || null,
+        permission: sourcePermission,
+        createdAt: now,
+      };
+    });
+
+    res.json({
+      clonedVocabId,
+      sourceVocabId,
+      permission: sourcePermission,
+    });
+  } catch (error) {
+    console.error("register cloned vocab error:", error);
+    res.status(500).json({ error: "Failed to register copied vocabulary" });
+  }
+}
+
+export async function handleGetClonedRestrictions(req: Request, res: Response) {
+  try {
+    const actor = await resolveRequestActor(req);
+    const localIdsParam = typeof req.query.localIds === "string" ? req.query.localIds : "";
+    const localIds = new Set(
+      localIdsParam
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id.startsWith("local_")),
+    );
+
+    const store = await readAnalyticsStore();
+    const restrictions: Record<string, { permission: "restricted_copy" | "full"; sourceVocabId: string }> = {};
+
+    for (const [clonedId, rec] of Object.entries(store.clonedVocabs)) {
+      if (actor.user && rec.recipientUserId === actor.user.id) {
+        restrictions[clonedId] = {
+          permission: rec.permission,
+          sourceVocabId: rec.sourceVocabId,
+        };
+      } else if (!actor.user && rec.recipientUserId === null && localIds.has(clonedId)) {
+        restrictions[clonedId] = {
+          permission: rec.permission,
+          sourceVocabId: rec.sourceVocabId,
+        };
+      }
+    }
+
+    res.json({ restrictions });
+  } catch (error) {
+    console.error("get cloned restrictions error:", error);
+    res.status(500).json({ error: "Failed to load vocabulary restrictions" });
+  }
+}
+
+export async function handleGetSingleVocabRestriction(req: Request, res: Response) {
+  try {
+    const vocabId = String(req.params.vocabId || "").trim();
+    if (!vocabId) return res.status(400).json({ error: "vocabId is required" });
+
+    const actor = await resolveRequestActor(req);
+    const store = await readAnalyticsStore();
+    const rec = store.clonedVocabs[vocabId];
+    if (!rec) {
+      return res.json({ permission: null, sourceVocabId: null });
+    }
+
+    const authorized =
+      actor.isAdmin ||
+      (actor.user && rec.recipientUserId === actor.user.id) ||
+      (!actor.user && rec.recipientUserId === null && vocabId.startsWith("local_"));
+
+    if (!authorized) {
+      return res.json({ permission: null, sourceVocabId: null });
+    }
+
+    res.json({
+      permission: rec.permission,
+      sourceVocabId: rec.sourceVocabId,
+    });
+  } catch (error) {
+    console.error("get single vocab restriction error:", error);
+    res.status(500).json({ error: "Failed to load vocabulary restriction" });
   }
 }
 
@@ -353,6 +736,17 @@ export async function handleRecordVocabView(req: Request, res: Response) {
 
     if (!isShared) {
       return res.json({ counted: false, reason: "not_shared" });
+    }
+
+    if (!vocab?.is_public && validLinkToken && linkRecord) {
+      const accessCheck = checkInvitedLinkAccess(linkRecord, actor);
+      if (!accessCheck.allowed) {
+        return res.status(accessCheck.status).json({
+          counted: false,
+          code: accessCheck.code,
+          error: accessCheck.error,
+        });
+      }
     }
 
     if (actor.user && ownerId && actor.user.id === ownerId) {
@@ -546,6 +940,8 @@ export async function handleGetAdminSiteViews(req: Request, res: Response) {
       ownerId: link.ownerId,
       enabled: link.enabled,
       token: link.enabled ? link.token : undefined,
+      accessScope: link.accessScope,
+      sharePermission: getEffectiveSharePermission(store, link.vocabId),
       updatedAt: link.updatedAt,
       name: String(link.vocabulary?.name || "단어장"),
       description: (link.vocabulary?.description as string | null) ?? null,

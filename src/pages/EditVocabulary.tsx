@@ -21,8 +21,16 @@ import { WordManager } from "@/components/WordManager";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary } from "@/utils/localVocabHelper";
 import { localStorageService } from "@/services/localStorageService";
 import { getOfflineVocabularyBundle, mutateVocabularyData } from "@/services/offlineVocabularyService";
-import { getShareLinkStatus, syncShareLinkIfActive, upsertShareLink } from "@/services/analyticsApi";
-import { Copy, Link2 } from "lucide-react";
+import {
+  getShareLinkStatus,
+  getVocabRestriction,
+  syncShareLinkIfActive,
+  updateSharePolicy,
+  upsertShareLink,
+  type ShareAccessScope,
+  type SharePermission,
+} from "@/services/analyticsApi";
+import { ShareSettingsCard } from "@/components/ShareSettingsCard";
 import {
   DEFAULT_SHARED_QUIZ_SETTINGS,
   encodeSharedQuizDefaults,
@@ -94,6 +102,11 @@ const EditVocabulary = () => {
   const [isPublic, setIsPublic] = useState(false);
   const [linkShareEnabled, setLinkShareEnabled] = useState(false);
   const [shareLinkToken, setShareLinkToken] = useState<string | null>(null);
+  const [accessScope, setAccessScope] = useState<ShareAccessScope>("anyone");
+  const [invitedEmails, setInvitedEmails] = useState<string[]>([]);
+  const [sharePermission, setSharePermission] = useState<SharePermission>("standard");
+  const [regeneratingLink, setRegeneratingLink] = useState(false);
+  const [isRestrictedCopy, setIsRestrictedCopy] = useState(false);
   const [isSharedInGroup, setIsSharedInGroup] = useState(false);
   const [existingCoverImageUrl, setExistingCoverImageUrl] = useState<string | null>(null);
   const [useCustomQuizDefaults, setUseCustomQuizDefaults] = useState(false);
@@ -120,6 +133,12 @@ const EditVocabulary = () => {
   const loadLocalVocab = () => {
     const vocab = loadLocalVocabulary(id!);
     if (vocab) {
+      if (vocab.share_restriction === "restricted_copy") {
+        setIsRestrictedCopy(true);
+        toast.error("제한적 허용 단계로 가져온 단어장은 수정할 수 없습니다.");
+        navigate(`/vocabularies/${id}`, { replace: true });
+        return;
+      }
       setName(vocab.name);
       setDescription(vocab.description || "");
       setLanguage(vocab.language);
@@ -156,6 +175,15 @@ const EditVocabulary = () => {
 
   const loadVocabulary = async () => {
     try {
+      if (id) {
+        const restriction = await getVocabRestriction(id);
+        if (restriction?.permission === "restricted_copy") {
+          setIsRestrictedCopy(true);
+          toast.error("제한적 허용 단계로 가져온 단어장은 수정할 수 없습니다.");
+          navigate(`/vocabularies/${id}`, { replace: true });
+          return;
+        }
+      }
       if (!navigator.onLine && await loadCachedVocabulary()) return;
       const { data: vocab, error } = await supabase.from("vocabularies").select("*").eq("id", id).single();
       if (error) throw error;
@@ -165,19 +193,24 @@ const EditVocabulary = () => {
         setLanguage(vocab.language);
         setIsPublic(vocab.is_public || false);
         applyLoadedQuizDefaults(vocab.cover_image_url);
-        if (!vocab.is_public && id) {
-          const [{ data: gv }, { data: grp }, linkStatus] = await Promise.all([
-            supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
-            supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
-            getShareLinkStatus(id).catch(() => ({ enabled: false, token: null })),
-          ]);
-          setIsSharedInGroup(Boolean((gv && gv.length > 0) || (grp && grp.length > 0)));
-          setLinkShareEnabled(Boolean(linkStatus.enabled));
-          setShareLinkToken(linkStatus.token || null);
-        } else {
-          setIsSharedInGroup(false);
-          setLinkShareEnabled(false);
-          setShareLinkToken(null);
+        if (id) {
+          const linkStatus = await getShareLinkStatus(id).catch(() => null);
+          if (linkStatus) {
+            setLinkShareEnabled(Boolean(linkStatus.enabled));
+            setShareLinkToken(linkStatus.token || null);
+            setAccessScope(linkStatus.accessScope || "anyone");
+            setInvitedEmails(linkStatus.invitedEmails || []);
+            setSharePermission(linkStatus.sharePermission || "standard");
+          }
+          if (!vocab.is_public) {
+            const [{ data: gv }, { data: grp }] = await Promise.all([
+              supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
+              supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
+            ]);
+            setIsSharedInGroup(Boolean((gv && gv.length > 0) || (grp && grp.length > 0)));
+          } else {
+            setIsSharedInGroup(false);
+          }
         }
       }
       const { data: chaptersData } = await supabase.from("chapters").select("*").eq("vocabulary_id", id).order("order_index");
@@ -380,6 +413,10 @@ const EditVocabulary = () => {
   };
 
   const handleSave = async () => {
+    if (isRestrictedCopy) {
+      toast.error("제한적 허용 단계로 가져온 단어장은 수정할 수 없습니다.");
+      return;
+    }
     setLoading(true);
     try {
       if (isLocal) {
@@ -404,7 +441,18 @@ const EditVocabulary = () => {
           match: { id },
         });
         if (!result.offline && id) {
-          await upsertShareLink(id, !isPublic && linkShareEnabled).catch(() => {});
+          if (isPublic) {
+            await updateSharePolicy(id, sharePermission).catch(() => {});
+            if (linkShareEnabled) {
+              await upsertShareLink(id, false, { accessScope, invitedEmails, sharePermission }).catch(() => {});
+            }
+          } else {
+            await upsertShareLink(id, linkShareEnabled, {
+              accessScope,
+              invitedEmails,
+              sharePermission,
+            }).catch(() => {});
+          }
         }
         toast.success(result.offline ? "기기에 저장했어요. 인터넷 연결 시 자동 동기화됩니다." : "단어장이 수정되었습니다!");
       }
@@ -414,6 +462,25 @@ const EditVocabulary = () => {
       toast.error("단어장 수정에 실패했습니다.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRegeneratePrivateLink = async () => {
+    if (!id || isLocal || isRestrictedCopy) return;
+    setRegeneratingLink(true);
+    try {
+      const updated = await upsertShareLink(id, true, {
+        regenerate: true,
+        accessScope,
+        invitedEmails,
+        sharePermission,
+      });
+      setShareLinkToken(updated.token);
+      toast.success("새로운 비공개 공유 링크가 발급되었습니다.");
+    } catch {
+      toast.error("링크 재발급에 실패했습니다.");
+    } finally {
+      setRegeneratingLink(false);
     }
   };
 
@@ -484,55 +551,21 @@ const EditVocabulary = () => {
                   <Switch id="is-public" checked={isPublic} onCheckedChange={setIsPublic} />
                 </div>
 
-                {!isLocal && !isPublic && (
-                  <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <Label htmlFor="link-share-enabled" className="flex items-center gap-1.5 font-semibold">
-                          <Link2 className="w-4 h-4 text-primary" />
-                          링크가 있는 사용자에게 공유
-                        </Label>
-                        <p className="text-xs text-muted-foreground">
-                          공개 단어장 목록에는 노출되지 않고, 공유 링크를 가진 사람만 볼 수 있습니다.
-                        </p>
-                      </div>
-                      <Switch
-                        id="link-share-enabled"
-                        checked={linkShareEnabled}
-                        onCheckedChange={setLinkShareEnabled}
-                      />
-                    </div>
-
-                    {linkShareEnabled && shareLinkToken && (
-                      <div className="flex items-center gap-2 pt-2 border-t border-border">
-                        <Input
-                          readOnly
-                          value={`${window.location.origin}/share/${shareLinkToken}`}
-                          className="text-xs bg-background"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={async () => {
-                            const url = `${window.location.origin}/share/${shareLinkToken}`;
-                            try {
-                              await navigator.clipboard.writeText(url);
-                              toast.success("비공개 공유 링크를 복사했습니다.");
-                            } catch {
-                              window.prompt("아래 링크를 복사하세요", url);
-                            }
-                          }}
-                        >
-                          <Copy className="w-3.5 h-3.5 mr-1" />
-                          복사
-                        </Button>
-                      </div>
-                    )}
-                    {linkShareEnabled && !shareLinkToken && (
-                      <p className="text-xs text-muted-foreground">저장 버튼을 누르면 전용 공유 링크가 생성됩니다.</p>
-                    )}
-                  </div>
+                {!isLocal && (
+                  <ShareSettingsCard
+                    isPublic={isPublic}
+                    linkShareEnabled={linkShareEnabled}
+                    onLinkShareEnabledChange={setLinkShareEnabled}
+                    shareLinkToken={shareLinkToken}
+                    accessScope={accessScope}
+                    onAccessScopeChange={setAccessScope}
+                    invitedEmails={invitedEmails}
+                    onInvitedEmailsChange={setInvitedEmails}
+                    sharePermission={sharePermission}
+                    onSharePermissionChange={setSharePermission}
+                    onRegenerateLink={handleRegeneratePrivateLink}
+                    regenerating={regeneratingLink}
+                  />
                 )}
 
                 {!isLocal && (isPublic || isSharedInGroup || linkShareEnabled) && (

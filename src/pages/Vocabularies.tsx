@@ -6,7 +6,7 @@ import { Header } from "@/components/layout/Header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Plus, BookOpen, Trash2, Share2, Library, ChevronDown, ChevronRight, Download, FileText, Sparkles, PenLine, Image } from "lucide-react";
+import { Plus, BookOpen, Trash2, Share2, Library, ChevronDown, ChevronRight, Download, FileText, Sparkles, PenLine, Image, Lock } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { getOfflineVocabularies, loadWordsWithOffline, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
+import { getMyClonedRestrictions } from "@/services/analyticsApi";
 
 interface Vocabulary {
   id: string;
@@ -73,6 +74,7 @@ const Vocabularies = () => {
   const [newBookshelfDesc, setNewBookshelfDesc] = useState("");
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [selectedBookshelf, setSelectedBookshelf] = useState<string | null>(null);
+  const [restrictedVocabIds, setRestrictedVocabIds] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!loading) {
@@ -179,6 +181,13 @@ const Vocabularies = () => {
         })) || [];
 
         setVocabularies(vocabsWithCount);
+        const restrictions = await getMyClonedRestrictions().catch(() => ({}));
+        const nextRestricted = new Set<string>(
+          Object.entries(restrictions)
+            .filter(([, entry]) => entry.permission === "restricted_copy")
+            .map(([vid]) => vid),
+        );
+        setRestrictedVocabIds(nextRestricted);
       } else {
         // Load from localStorage
         const { localStorageService } = await import("@/services/localStorageService");
@@ -191,11 +200,30 @@ const Vocabularies = () => {
           };
         });
         setVocabularies(vocabsWithCount);
+        const nextRestricted = new Set<string>(
+          localVocabs
+            .filter((v) => v.share_restriction === "restricted_copy")
+            .map((v) => v.id),
+        );
+        const serverRestrictions = await getMyClonedRestrictions(localVocabs.map((v) => v.id)).catch(() => ({}));
+        Object.entries(serverRestrictions).forEach(([vid, entry]) => {
+          if (entry.permission === "restricted_copy") nextRestricted.add(vid);
+        });
+        setRestrictedVocabIds(nextRestricted);
       }
     } catch (error) {
       console.error("Error loading vocabularies:", error);
       if (user) {
-        setVocabularies(await getOfflineVocabularies(user.id));
+        const offlineList = await getOfflineVocabularies(user.id);
+        setVocabularies(offlineList);
+        const restrictions = await getMyClonedRestrictions().catch(() => ({}));
+        setRestrictedVocabIds(
+          new Set(
+            Object.entries(restrictions)
+              .filter(([, entry]) => entry.permission === "restricted_copy")
+              .map(([vid]) => vid),
+          ),
+        );
         return;
       }
       toast.error("단어장을 불러오는데 실패했습니다.");
@@ -247,6 +275,10 @@ const Vocabularies = () => {
   };
 
   const handleExportToExcel = async (vocabId: string) => {
+    if (restrictedVocabIds.has(vocabId)) {
+      toast.error("제한적 허용 단계로 가져온 단어장은 엑셀로 다운로드할 수 없습니다.");
+      return;
+    }
     try {
       let words: any[] = [];
       
@@ -597,23 +629,31 @@ const Vocabularies = () => {
                                   {vocab.description}
                                 </p>
                               )}
-                              <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                              <div className="flex items-center gap-4 text-sm text-muted-foreground flex-wrap">
                                 <span>{vocab.language}</span>
                                 <span>{vocab.words_count}개 단어</span>
+                                {restrictedVocabIds.has(vocab.id) && (
+                                  <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                    <Lock className="w-3 h-3" />
+                                    제한적 허용 (수정·다운 불가)
+                                  </span>
+                                )}
                               </div>
                             </div>
                             {!isSelectionMode && (
                               <div className="flex gap-2">
-                                <Button 
-                                  variant="ghost" 
-                                  size="icon"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleExportToExcel(vocab.id);
-                                  }}
-                                >
-                                  <Download className="w-4 h-4" />
-                                </Button>
+                                {!restrictedVocabIds.has(vocab.id) && (
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleExportToExcel(vocab.id);
+                                    }}
+                                  >
+                                    <Download className="w-4 h-4" />
+                                  </Button>
+                                )}
                                 <AlertDialog>
                                   <AlertDialogTrigger asChild onClick={(e) => e.stopPropagation()}>
                                     <Button variant="ghost" size="icon" className="text-destructive">
@@ -701,9 +741,15 @@ const Vocabularies = () => {
                                 {vocab.description}
                               </p>
                             )}
-                            <div className="flex items-center gap-4 text-sm text-muted-foreground">
+                            <div className="flex items-center gap-4 text-sm text-muted-foreground flex-wrap">
                               <span>{vocab.language}</span>
                               <span>{vocab.words_count}개 단어</span>
+                              {restrictedVocabIds.has(vocab.id) && (
+                                <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                  <Lock className="w-3 h-3" />
+                                  제한적 허용 (수정·다운 불가)
+                                </span>
+                              )}
                             </div>
                           </div>
                           {!isSelectionMode && (
@@ -738,16 +784,18 @@ const Vocabularies = () => {
                                   </DialogContent>
                                 </Dialog>
                               )}
-                              <Button 
-                                variant="ghost" 
-                                size="icon"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleExportToExcel(vocab.id);
-                                }}
-                              >
-                                <Download className="w-4 h-4" />
-                              </Button>
+                              {!restrictedVocabIds.has(vocab.id) && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleExportToExcel(vocab.id);
+                                  }}
+                                >
+                                  <Download className="w-4 h-4" />
+                                </Button>
+                              )}
                               <AlertDialog>
                                 <AlertDialogTrigger asChild onClick={(e) => e.stopPropagation()}>
                                   <Button variant="ghost" size="icon" className="text-destructive">

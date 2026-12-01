@@ -2,6 +2,10 @@ import { supabase } from "@/integrations/supabase/client";
 import { getDeviceId, getDeviceName } from "@/utils/deviceId";
 
 const SHARE_TOKENS_STORAGE_KEY = "amgi_share_tokens";
+const CLONED_RESTRICTIONS_CACHE_KEY = "amgi_cloned_restrictions_v1";
+
+export type SharePermission = "standard" | "restricted_copy" | "full";
+export type ShareAccessScope = "anyone" | "invited";
 
 export interface VocabVisitorInfo {
   displayName: string;
@@ -21,20 +25,61 @@ export interface VocabViewStats {
 export interface ShareLinkStatus {
   enabled: boolean;
   token: string | null;
+  accessScope: ShareAccessScope;
+  invitedEmails: string[];
+  sharePermission: SharePermission;
   updatedAt: string | null;
+}
+
+export interface SharePolicyInfo {
+  vocabId: string;
+  sharePermission: SharePermission;
+  isOwner: boolean;
+  isPublic: boolean;
+  linkEnabled: boolean;
+  accessScope: ShareAccessScope;
 }
 
 export interface LinkSharedVocabularyBundle {
   vocabulary: Record<string, unknown>;
   chapters: Record<string, unknown>[];
   words: Record<string, unknown>[];
+  sharePermission?: SharePermission;
+  accessScope?: ShareAccessScope;
 }
+
+export type ShareAccessDeniedReason = "auth_required" | "not_invited" | "not_found";
+
+export type ShareResolveDetailedResult =
+  | {
+      ok: true;
+      data: {
+        vocabId: string;
+        token: string;
+        sharePermission: SharePermission;
+        accessScope: ShareAccessScope;
+      };
+    }
+  | { ok: false; reason: ShareAccessDeniedReason; message?: string };
+
+export type LinkSharedVocabDetailedResult =
+  | { ok: true; data: LinkSharedVocabularyBundle }
+  | { ok: false; reason: ShareAccessDeniedReason; message?: string };
+
+export interface ClonedRestrictionEntry {
+  permission: "restricted_copy" | "full";
+  sourceVocabId: string;
+}
+
+export type ClonedRestrictionMap = Record<string, ClonedRestrictionEntry>;
 
 export interface AdminLinkSharedVocabSummary {
   vocabId: string;
   ownerId: string;
   enabled: boolean;
   token?: string;
+  accessScope?: ShareAccessScope;
+  sharePermission?: SharePermission;
   updatedAt: string;
   name: string;
   description: string | null;
@@ -73,6 +118,41 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
     throw new Error((payload as { error?: string })?.error || `Request failed (${res.status})`);
   }
   return payload as T;
+}
+
+function readCachedRestrictions(): ClonedRestrictionMap {
+  try {
+    const raw = localStorage.getItem(CLONED_RESTRICTIONS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as ClonedRestrictionMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCachedRestrictions(map: ClonedRestrictionMap): void {
+  try {
+    localStorage.setItem(CLONED_RESTRICTIONS_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function cacheSingleClonedRestriction(
+  clonedVocabId: string,
+  entry: ClonedRestrictionEntry,
+): void {
+  if (!clonedVocabId) return;
+  const current = readCachedRestrictions();
+  current[clonedVocabId] = entry;
+  writeCachedRestrictions(current);
+}
+
+export function getCachedVocabRestriction(vocabId: string | undefined): ClonedRestrictionEntry | null {
+  if (!vocabId) return null;
+  const current = readCachedRestrictions();
+  return current[vocabId] || null;
 }
 
 export function formatKstTimestamp(iso: string): string {
@@ -164,6 +244,7 @@ export async function recordSharedVocabView(
       shareToken: shareToken || undefined,
     }),
   });
+  if (res.status === 401 || res.status === 403) return null;
   return parseJsonResponse<{ counted: boolean; viewCount?: number }>(res);
 }
 
@@ -179,18 +260,56 @@ export async function getShareLinkStatus(vocabId: string): Promise<ShareLinkStat
   return parseJsonResponse<ShareLinkStatus>(res);
 }
 
+export interface UpsertShareLinkOptions {
+  regenerate?: boolean;
+  accessScope?: ShareAccessScope;
+  invitedEmails?: string[];
+  sharePermission?: SharePermission;
+}
+
 export async function upsertShareLink(
   vocabId: string,
   enabled: boolean,
-  regenerate = false,
+  options: boolean | UpsertShareLinkOptions = false,
 ): Promise<ShareLinkStatus> {
+  const opts: UpsertShareLinkOptions = typeof options === "boolean" ? { regenerate: options } : options;
   const headers = await getAuthHeaders(true);
   const res = await fetch("/api/share-links", {
     method: "POST",
     headers,
-    body: JSON.stringify({ vocabId, enabled, regenerate }),
+    body: JSON.stringify({
+      vocabId,
+      enabled,
+      regenerate: Boolean(opts.regenerate),
+      accessScope: opts.accessScope,
+      invitedEmails: opts.invitedEmails,
+      sharePermission: opts.sharePermission,
+    }),
   });
   return parseJsonResponse<ShareLinkStatus>(res);
+}
+
+export async function getSharePolicy(
+  vocabId: string,
+  shareToken?: string | null,
+): Promise<SharePolicyInfo> {
+  const headers = await getAuthHeaders(false);
+  const tokenQuery = shareToken ? `?token=${encodeURIComponent(shareToken)}` : "";
+  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}${tokenQuery}`, { headers });
+  return parseJsonResponse<SharePolicyInfo>(res);
+}
+
+export async function updateSharePolicy(
+  vocabId: string,
+  sharePermission: SharePermission,
+): Promise<{ vocabId: string; sharePermission: SharePermission; updatedAt: string }> {
+  const headers = await getAuthHeaders(true);
+  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ sharePermission }),
+  });
+  return parseJsonResponse<{ vocabId: string; sharePermission: SharePermission; updatedAt: string }>(res);
 }
 
 export async function syncShareLinkIfActive(vocabId: string | undefined): Promise<void> {
@@ -208,21 +327,163 @@ export async function syncShareLinkIfActive(vocabId: string | undefined): Promis
   }
 }
 
+export async function resolveShareTokenDetailed(token: string): Promise<ShareResolveDetailedResult> {
+  const headers = await getAuthHeaders(false);
+  const res = await fetch(`/api/share-links/resolve/${encodeURIComponent(token)}`, { headers });
+  const payload = await res.json().catch(() => ({})) as {
+    vocabId?: string;
+    token?: string;
+    sharePermission?: SharePermission;
+    accessScope?: ShareAccessScope;
+    code?: string;
+    error?: string;
+  };
+
+  if (res.status === 401 || payload.code === "AUTH_REQUIRED") {
+    return { ok: false, reason: "auth_required", message: payload.error };
+  }
+  if (res.status === 403 || payload.code === "NOT_INVITED") {
+    return { ok: false, reason: "not_invited", message: payload.error };
+  }
+  if (res.status === 404 || !res.ok || !payload.vocabId || !payload.token) {
+    return { ok: false, reason: "not_found", message: payload.error };
+  }
+
+  return {
+    ok: true,
+    data: {
+      vocabId: payload.vocabId,
+      token: payload.token,
+      sharePermission: payload.sharePermission || "standard",
+      accessScope: payload.accessScope || "anyone",
+    },
+  };
+}
+
 export async function resolveShareToken(token: string): Promise<{ vocabId: string; token: string } | null> {
-  const res = await fetch(`/api/share-links/resolve/${encodeURIComponent(token)}`);
-  if (res.status === 404) return null;
-  return parseJsonResponse<{ vocabId: string; token: string }>(res);
+  const result = await resolveShareTokenDetailed(token);
+  if (!result.ok) return null;
+  return { vocabId: result.data.vocabId, token: result.data.token };
+}
+
+export async function fetchLinkSharedVocabularyDetailed(
+  vocabId: string,
+  token: string,
+): Promise<LinkSharedVocabDetailedResult> {
+  const headers = await getAuthHeaders(false);
+  const res = await fetch(
+    `/api/share-links/vocab/${encodeURIComponent(vocabId)}?token=${encodeURIComponent(token)}`,
+    { headers },
+  );
+  const payload = await res.json().catch(() => ({})) as Partial<LinkSharedVocabularyBundle> & {
+    code?: string;
+    error?: string;
+  };
+
+  if (res.status === 401 || payload.code === "AUTH_REQUIRED") {
+    return { ok: false, reason: "auth_required", message: payload.error };
+  }
+  if (res.status === 403 && payload.code === "NOT_INVITED") {
+    return { ok: false, reason: "not_invited", message: payload.error };
+  }
+  if (res.status === 403 || res.status === 404 || !res.ok || !payload.vocabulary) {
+    return { ok: false, reason: "not_found", message: payload.error };
+  }
+
+  return {
+    ok: true,
+    data: {
+      vocabulary: payload.vocabulary,
+      chapters: payload.chapters || [],
+      words: payload.words || [],
+      sharePermission: payload.sharePermission || "standard",
+      accessScope: payload.accessScope || "anyone",
+    },
+  };
 }
 
 export async function fetchLinkSharedVocabulary(
   vocabId: string,
   token: string,
 ): Promise<LinkSharedVocabularyBundle | null> {
-  const res = await fetch(
-    `/api/share-links/vocab/${encodeURIComponent(vocabId)}?token=${encodeURIComponent(token)}`,
-  );
-  if (res.status === 403 || res.status === 404) return null;
-  return parseJsonResponse<LinkSharedVocabularyBundle>(res);
+  const result = await fetchLinkSharedVocabularyDetailed(vocabId, token);
+  return result.ok ? result.data : null;
+}
+
+export async function registerClonedVocab(
+  clonedVocabId: string,
+  sourceVocabId: string,
+  shareToken?: string | null,
+): Promise<{ clonedVocabId: string; sourceVocabId: string; permission: "restricted_copy" | "full" }> {
+  const headers = await getAuthHeaders(true);
+  const res = await fetch("/api/vocabularies/register-clone", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      clonedVocabId,
+      sourceVocabId,
+      shareToken: shareToken || undefined,
+    }),
+  });
+  const data = await parseJsonResponse<{
+    clonedVocabId: string;
+    sourceVocabId: string;
+    permission: "restricted_copy" | "full";
+  }>(res);
+  cacheSingleClonedRestriction(clonedVocabId, {
+    permission: data.permission,
+    sourceVocabId: data.sourceVocabId,
+  });
+  return data;
+}
+
+export async function getMyClonedRestrictions(localIds: string[] = []): Promise<ClonedRestrictionMap> {
+  const cached = readCachedRestrictions();
+  if (!navigator.onLine) return cached;
+  try {
+    const headers = await getAuthHeaders(false);
+    const localQuery =
+      localIds.length > 0 ? `?localIds=${encodeURIComponent(localIds.join(","))}` : "";
+    const res = await fetch(`/api/vocabularies/restrictions${localQuery}`, { headers });
+    if (!res.ok) return cached;
+    const payload = (await res.json()) as { restrictions?: ClonedRestrictionMap };
+    const serverMap = payload.restrictions || {};
+    const merged: ClonedRestrictionMap = { ...cached, ...serverMap };
+    writeCachedRestrictions(merged);
+    return merged;
+  } catch {
+    return cached;
+  }
+}
+
+export async function getVocabRestriction(
+  vocabId: string | undefined,
+): Promise<ClonedRestrictionEntry | null> {
+  if (!vocabId) return null;
+  const cached = getCachedVocabRestriction(vocabId);
+  if (!navigator.onLine) return cached;
+  try {
+    const headers = await getAuthHeaders(false);
+    const res = await fetch(`/api/vocabularies/restriction/${encodeURIComponent(vocabId)}`, {
+      headers,
+    });
+    if (!res.ok) return cached;
+    const payload = (await res.json()) as {
+      permission?: "restricted_copy" | "full" | null;
+      sourceVocabId?: string | null;
+    };
+    if (!payload.permission || !payload.sourceVocabId) {
+      return cached;
+    }
+    const entry: ClonedRestrictionEntry = {
+      permission: payload.permission,
+      sourceVocabId: payload.sourceVocabId,
+    };
+    cacheSingleClonedRestriction(vocabId, entry);
+    return entry;
+  } catch {
+    return cached;
+  }
 }
 
 export async function getAdminSiteViews(): Promise<AdminSiteViewsSummary> {

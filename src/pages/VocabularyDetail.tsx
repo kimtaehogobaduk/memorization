@@ -4,11 +4,12 @@ import { useAuth } from "@/hooks/useAuth";
 import { Header } from "@/components/layout/Header";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2, Eye, RefreshCw, Unlink, Monitor, Clock, User } from "lucide-react";
+import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2, Eye, Monitor, Clock, User, FolderPlus, Lock, LogIn, ShieldAlert, Settings2, ShieldCheck } from "lucide-react";
 import { PrintWordList } from "@/components/PrintWordList";
+import { ShareSettingsCard } from "@/components/ShareSettingsCard";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -19,16 +20,23 @@ import { WordManager } from "@/components/WordManager";
 import { InstallAppButton } from "@/components/InstallAppButton";
 import { cacheVocabularyBundle, getOfflineVocabularyBundle, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import {
-  fetchLinkSharedVocabulary,
+  fetchLinkSharedVocabularyDetailed,
   formatKstTimestamp,
   getActiveShareToken,
   getShareLinkStatus,
+  getSharePolicy,
+  getVocabRestriction,
   getVocabViewStats,
   recordSharedVocabView,
+  registerClonedVocab,
   storeActiveShareToken,
   syncShareLinkIfActive,
+  updateSharePolicy,
   upsertShareLink,
+  type ShareAccessDeniedReason,
+  type ShareAccessScope,
   type ShareLinkStatus,
+  type SharePermission,
   type VocabViewStats,
 } from "@/services/analyticsApi";
 
@@ -62,6 +70,7 @@ interface Vocabulary {
   language: string;
   user_id: string;
   is_public?: boolean | null;
+  cover_image_url?: string | null;
 }
 
 const VocabularyDetail = () => {
@@ -97,7 +106,18 @@ const VocabularyDetail = () => {
   const [highlightWordId, setHighlightWordId] = useState<string | null>(null);
   const [isLinkSharedAccess, setIsLinkSharedAccess] = useState(false);
   const [linkShareStatus, setLinkShareStatus] = useState<ShareLinkStatus | null>(null);
-  const [linkShareLoading, setLinkShareLoading] = useState(false);
+  const [sharePermission, setSharePermission] = useState<SharePermission>("standard");
+  const [clonedRestriction, setClonedRestriction] = useState<"restricted_copy" | "full" | null>(null);
+  const [accessDeniedReason, setAccessDeniedReason] = useState<ShareAccessDeniedReason | null>(null);
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState<string>("");
+  const [copyingToMyVocab, setCopyingToMyVocab] = useState(false);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [draftLinkEnabled, setDraftLinkEnabled] = useState(false);
+  const [draftAccessScope, setDraftAccessScope] = useState<ShareAccessScope>("anyone");
+  const [draftInvitedEmails, setDraftInvitedEmails] = useState<string[]>([]);
+  const [draftSharePermission, setDraftSharePermission] = useState<SharePermission>("standard");
+  const [savingShareSettings, setSavingShareSettings] = useState(false);
+  const [regeneratingLink, setRegeneratingLink] = useState(false);
   const [viewStats, setViewStats] = useState<VocabViewStats | null>(null);
   const wordRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [searchParams, setSearchParams] = useSearchParams();
@@ -167,8 +187,18 @@ const VocabularyDetail = () => {
   }, [refreshFavorites]);
 
   const isOwner = isLocalVocab(id) || vocabulary?.user_id === user?.id;
+  const isRestrictedCopy = clonedRestriction === "restricted_copy";
+  const canEdit = isOwner && !isRestrictedCopy;
+  const canManageSharing = Boolean(!isLocalVocab(id) && vocabulary?.user_id === user?.id && !clonedRestriction);
   const activeShareToken = searchParams.get("shareToken") || getActiveShareToken(id);
   const isSharedView = !user && (sessionStorage.getItem("share_mode_vocab") === id || Boolean(activeShareToken));
+  const isViewingOtherShared = Boolean(
+    vocabulary && !isOwner && (vocabulary.is_public || isLinkSharedAccess || activeShareToken),
+  );
+  const canCopyToMyVocab =
+    isViewingOtherShared && (sharePermission === "restricted_copy" || sharePermission === "full");
+  const canPrint =
+    (isOwner && !isRestrictedCopy) || (isViewingOtherShared && sharePermission === "full");
 
   const copyShareLink = async () => {
     const code = (vocabulary as any)?.share_code || id;
@@ -191,21 +221,199 @@ const VocabularyDetail = () => {
     }
   };
 
-  const handleTogglePrivateLinkShare = async (enabled: boolean, regenerate = false) => {
-    if (!id) return;
-    setLinkShareLoading(true);
+  const openShareSettingsDialog = () => {
+    setDraftLinkEnabled(Boolean(linkShareStatus?.enabled));
+    setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
+    setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
+    setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
+    setShareDialogOpen(true);
+  };
+
+  const handleSaveShareSettings = async () => {
+    if (!id || !vocabulary) return;
+    setSavingShareSettings(true);
     try {
-      const next = await upsertShareLink(id, enabled, regenerate);
-      setLinkShareStatus(next);
-      if (enabled && next.token) {
-        await copyPrivateShareLink(next.token);
-      } else if (!enabled) {
-        toast.success("링크 공유를 해제했습니다");
+      if (vocabulary.is_public) {
+        await updateSharePolicy(id, draftSharePermission);
+        setSharePermission(draftSharePermission);
+        setLinkShareStatus((prev) =>
+          prev
+            ? { ...prev, sharePermission: draftSharePermission }
+            : {
+                enabled: false,
+                token: null,
+                accessScope: "anyone",
+                invitedEmails: [],
+                sharePermission: draftSharePermission,
+                updatedAt: new Date().toISOString(),
+              },
+        );
+        toast.success("공개 단어장 허용 단계를 저장했습니다.");
+      } else {
+        const next = await upsertShareLink(id, draftLinkEnabled, {
+          accessScope: draftAccessScope,
+          invitedEmails: draftInvitedEmails,
+          sharePermission: draftSharePermission,
+        });
+        setLinkShareStatus(next);
+        setSharePermission(next.sharePermission);
+        toast.success(
+          next.enabled
+            ? "비공개 공유 설정을 저장했습니다."
+            : "비공개 링크 공유를 껐습니다.",
+        );
       }
+      setShareDialogOpen(false);
     } catch {
-      toast.error("링크 공유 설정에 실패했습니다.");
+      toast.error("공유 설정 저장에 실패했습니다.");
     } finally {
-      setLinkShareLoading(false);
+      setSavingShareSettings(false);
+    }
+  };
+
+  const handleRegenerateShareToken = async () => {
+    if (!id) return;
+    setRegeneratingLink(true);
+    try {
+      const next = await upsertShareLink(id, true, {
+        regenerate: true,
+        accessScope: draftAccessScope,
+        invitedEmails: draftInvitedEmails,
+        sharePermission: draftSharePermission,
+      });
+      setLinkShareStatus(next);
+      setSharePermission(next.sharePermission);
+      toast.success("새 비공개 공유 링크를 발급했습니다.");
+    } catch {
+      toast.error("링크 재발급에 실패했습니다.");
+    } finally {
+      setRegeneratingLink(false);
+    }
+  };
+
+  const handleCopyToMyVocabulary = async () => {
+    if (!vocabulary || !id || !canCopyToMyVocab || copyingToMyVocab) return;
+    setCopyingToMyVocab(true);
+    try {
+      const policy = await getSharePolicy(id, activeShareToken);
+      if (policy.sharePermission === "standard") {
+        setSharePermission("standard");
+        toast.error("일반 단계 공유 단어장은 내 단어장으로 옮길 수 없습니다.");
+        return;
+      }
+
+      if (!user) {
+        const localVocab = localStorageService.saveVocabulary({
+          name: vocabulary.name,
+          description: vocabulary.description,
+          language: vocabulary.language,
+          share_restriction: policy.sharePermission === "restricted_copy" ? "restricted_copy" : "full",
+          source_vocab_id: id,
+        });
+        if (words.length > 0) {
+          localStorageService.saveWords(
+            words.map((w, idx) => ({
+              vocabulary_id: localVocab.id,
+              chapter_id: null,
+              word: w.word,
+              meaning: w.meaning,
+              example: w.example,
+              note: w.note,
+              part_of_speech: w.part_of_speech,
+              order_index: idx,
+            })),
+          );
+        }
+        await registerClonedVocab(localVocab.id, id, activeShareToken).catch(() => {});
+        toast.success(
+          policy.sharePermission === "restricted_copy"
+            ? "내 단어장으로 가져왔습니다. (제한적 허용: 수정·다운로드 불가)"
+            : "내 단어장으로 가져왔습니다!",
+        );
+        navigate(`/vocabularies/${localVocab.id}`);
+        return;
+      }
+
+      const { data: createdVocab, error: createVocabErr } = await supabase
+        .from("vocabularies")
+        .insert({
+          user_id: user.id,
+          name: vocabulary.name,
+          description: vocabulary.description,
+          language: vocabulary.language,
+          is_public: false,
+          cover_image_url: vocabulary.cover_image_url ?? null,
+        })
+        .select("id")
+        .single();
+
+      if (createVocabErr || !createdVocab) throw createVocabErr || new Error("단어장 생성 실패");
+      const newVocabId = createdVocab.id;
+
+      try {
+        const chapterIdMap = new Map<string, string>();
+        if (chapters.length > 0) {
+          for (let i = 0; i < chapters.length; i++) {
+            const ch = chapters[i];
+            const newChId = crypto.randomUUID();
+            chapterIdMap.set(ch.id, newChId);
+          }
+          const chapterRows = chapters.map((ch, idx) => ({
+            id: chapterIdMap.get(ch.id)!,
+            vocabulary_id: newVocabId,
+            name: ch.name,
+            description: ch.description,
+            order_index: typeof ch.order_index === "number" ? ch.order_index : idx,
+          }));
+          const { error: chErr } = await supabase.from("chapters").insert(chapterRows);
+          if (chErr) throw chErr;
+        }
+
+        if (words.length > 0) {
+          const wordRows = words.map((w, idx) => ({
+            id: crypto.randomUUID(),
+            vocabulary_id: newVocabId,
+            chapter_id: w.chapter_id ? chapterIdMap.get(w.chapter_id) ?? null : null,
+            word: w.word,
+            meaning: w.meaning,
+            example: w.example,
+            note: w.note,
+            part_of_speech: w.part_of_speech,
+            synonyms: w.synonyms,
+            antonyms: w.antonyms,
+            frequency: w.frequency,
+            difficulty: w.difficulty,
+            derivatives: w.derivatives,
+            image_url: w.image_url ?? null,
+            order_index: idx,
+          }));
+          for (let i = 0; i < wordRows.length; i += 100) {
+            const { error: wErr } = await supabase.from("words").insert(wordRows.slice(i, i + 100));
+            if (wErr) throw wErr;
+          }
+        }
+
+        await registerClonedVocab(newVocabId, id, activeShareToken);
+      } catch (cloneErr) {
+        try {
+          await supabase.from("vocabularies").delete().eq("id", newVocabId);
+        } catch {
+          // Ignore rollback cleanup failure
+        }
+        throw cloneErr;
+      }
+
+      toast.success(
+        policy.sharePermission === "restricted_copy"
+          ? "내 단어장으로 가져왔습니다. (제한적 허용: 수정·다운로드 불가)"
+          : "내 단어장으로 가져왔습니다!",
+      );
+      navigate(`/vocabularies/${newVocabId}`);
+    } catch (err) {
+      console.error("Failed to copy shared vocabulary:", err);
+      toast.error(err instanceof Error ? err.message : "내 단어장으로 가져오는데 실패했습니다.");
+    } finally {
+      setCopyingToMyVocab(false);
     }
   };
 
@@ -266,15 +474,27 @@ const VocabularyDetail = () => {
     try {
       setLoading(true);
       setIsLinkSharedAccess(false);
+      setAccessDeniedReason(null);
+      setAccessDeniedMessage("");
+      setClonedRestriction(null);
+      setSharePermission("standard");
+
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (!vocab) { setVocabulary(null); return; }
         setVocabulary({ id: vocab.id, name: vocab.name, description: vocab.description, language: vocab.language, user_id: vocab.user_id } as any);
+        setClonedRestriction(vocab.share_restriction || null);
         setChapters([]);
         setWords(loadLocalWords(id!) as any);
         return;
       }
-      if (user && !navigator.onLine && await loadCachedVocabulary()) return;
+      if (user && !navigator.onLine && await loadCachedVocabulary()) {
+        if (id) {
+          const cachedRestriction = await getVocabRestriction(id).catch(() => null);
+          setClonedRestriction(cachedRestriction?.permission || null);
+        }
+        return;
+      }
 
       const shareToken = searchParams.get("shareToken") || getActiveShareToken(id);
       if (searchParams.get("shareToken") && id) {
@@ -285,12 +505,18 @@ const VocabularyDetail = () => {
       if (vocabError) throw vocabError;
       if (!vocabData) {
         if (shareToken && id) {
-          const bundle = await fetchLinkSharedVocabulary(id, shareToken).catch(() => null);
-          if (bundle?.vocabulary) {
-            setVocabulary(bundle.vocabulary as Vocabulary);
-            setChapters((bundle.chapters || []) as Chapter[]);
-            setWords((bundle.words || []) as Word[]);
+          const res = await fetchLinkSharedVocabularyDetailed(id, shareToken);
+          if (res.ok) {
+            setVocabulary(res.data.vocabulary as unknown as Vocabulary);
+            setChapters((res.data.chapters || []) as unknown as Chapter[]);
+            setWords((res.data.words || []) as unknown as Word[]);
+            setSharePermission(res.data.sharePermission || "standard");
             setIsLinkSharedAccess(true);
+            return;
+          } else if ("reason" in res && (res.reason === "auth_required" || res.reason === "not_invited")) {
+            setAccessDeniedReason(res.reason);
+            setAccessDeniedMessage(res.message || "");
+            setVocabulary(null);
             return;
           }
         }
@@ -304,8 +530,14 @@ const VocabularyDetail = () => {
       let loadedChapters = chaptersData || [];
       let loadedWords = wordsData || [];
 
-      // Auto-assign orphan words to "Chapter 1" if owner
-      if (vocabData.user_id === user?.id) {
+      const ownRestriction = id && vocabData.user_id === user?.id
+        ? await getVocabRestriction(id).catch(() => null)
+        : null;
+      const effectiveRestriction = ownRestriction?.permission || null;
+      setClonedRestriction(effectiveRestriction);
+
+      // Auto-assign orphan words to "Chapter 1" if unrestricted owner
+      if (vocabData.user_id === user?.id && effectiveRestriction !== "restricted_copy") {
         const orphanWords = loadedWords.filter(w => !w.chapter_id);
         if (orphanWords.length > 0) {
           let defaultChapter = loadedChapters.find(c => c.name === "Chapter 1");
@@ -335,11 +567,20 @@ const VocabularyDetail = () => {
       setWords(loadedWords);
       if (user) await cacheVocabularyBundle(user.id, vocabData, loadedChapters, loadedWords);
 
-      if ((vocabData.user_id === user?.id || isAdmin) && !vocabData.is_public && id) {
+      if (id && (vocabData.user_id === user?.id || isAdmin) && !effectiveRestriction) {
         const status = await getShareLinkStatus(id).catch(() => null);
         setLinkShareStatus(status);
+        if (status?.sharePermission) {
+          setSharePermission(status.sharePermission);
+        }
       } else {
         setLinkShareStatus(null);
+        if (id && (vocabData.is_public || shareToken)) {
+          const policy = await getSharePolicy(id, shareToken).catch(() => null);
+          if (policy?.sharePermission) {
+            setSharePermission(policy.sharePermission);
+          }
+        }
       }
     } catch {
       if (await loadCachedVocabulary()) return;
@@ -524,12 +765,119 @@ const VocabularyDetail = () => {
   };
 
   if (loading) return <div className="min-h-screen flex items-center justify-center"><div className="text-center">로딩 중...</div></div>;
+  if (!vocabulary && accessDeniedReason === "auth_required") {
+    const returnUrl = `/vocabularies/${id || ""}${activeShareToken ? `?shareToken=${encodeURIComponent(activeShareToken)}` : ""}`;
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-background">
+        <Card className="max-w-sm w-full">
+          <CardContent className="p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="font-semibold text-base">초대된 사용자만 볼 수 있습니다</p>
+              <p className="text-sm text-muted-foreground">
+                {accessDeniedMessage || "이 단어장은 이메일로 초대된 사용자만 접근할 수 있습니다."}
+              </p>
+            </div>
+            <Button
+              className="w-full"
+              onClick={() => navigate(`/auth?redirect=${encodeURIComponent(returnUrl)}`)}
+            >
+              <LogIn className="w-4 h-4 mr-2" />
+              로그인하고 계속하기
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+  if (!vocabulary && accessDeniedReason === "not_invited") {
+    const returnUrl = `/vocabularies/${id || ""}${activeShareToken ? `?shareToken=${encodeURIComponent(activeShareToken)}` : ""}`;
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-background">
+        <Card className="max-w-sm w-full">
+          <CardContent className="p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-destructive/10 text-destructive flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="font-semibold text-base">접근 권한이 없습니다</p>
+              <p className="text-sm text-muted-foreground">
+                {user?.email
+                  ? `현재 로그인된 계정(${user.email})은 이 단어장에 초대되지 않았습니다.`
+                  : accessDeniedMessage || "초대된 이메일 계정이 아닙니다."}
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={async () => {
+                  await supabase.auth.signOut();
+                  navigate(`/auth?redirect=${encodeURIComponent(returnUrl)}`);
+                }}
+              >
+                다른 계정으로 로그인
+              </Button>
+              <Button variant="ghost" className="w-full" onClick={() => navigate("/vocabularies")}>
+                내 단어장으로 이동
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
   if (!vocabulary) return <div className="min-h-screen flex items-center justify-center"><div className="text-center"><p>단어장을 찾을 수 없습니다.</p></div></div>;
 
   return (
     <div className="min-h-screen bg-background pb-6">
-      <Header title={vocabulary.name} showBack={!isSharedView} onBack={() => navigate("/vocabularies")} action={isOwner ? <Button variant="ghost" size="icon" onClick={() => navigate(`/vocabularies/${id}/edit`)}><Edit className="w-5 h-5" /></Button> : undefined} />
+      <Header
+        title={vocabulary.name}
+        showBack={!isSharedView}
+        onBack={() => navigate("/vocabularies")}
+        action={canEdit ? <Button variant="ghost" size="icon" onClick={() => navigate(`/vocabularies/${id}/edit`)}><Edit className="w-5 h-5" /></Button> : undefined}
+      />
       <div className="max-w-screen-xl mx-auto px-4 py-6">
+        {isRestrictedCopy && (
+          <Card className="mb-4 border-amber-500/40 bg-amber-500/5">
+            <CardContent className="p-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-amber-700 dark:text-amber-300">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>제한적 허용 단계</strong>로 가져온 단어장입니다. 학습·퀴즈는 가능하지만 수정, 엑셀 다운로드, 프린트는 할 수 없습니다.
+              </span>
+            </CardContent>
+          </Card>
+        )}
+
+        {isViewingOtherShared && (
+          <Card className="mb-4 border-primary/25 bg-primary/5">
+            <CardContent className="p-3.5 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs sm:text-sm">
+                <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
+                <span>
+                  {sharePermission === "standard" && (
+                    <><strong>일반 단계</strong> · 공유 단어장에서만 보기·학습·퀴즈가 가능합니다.</>
+                  )}
+                  {sharePermission === "restricted_copy" && (
+                    <><strong>제한적 허용 단계</strong> · 내 단어장으로 옮길 수 있지만 수정·다운로드는 제한됩니다.</>
+                  )}
+                  {sharePermission === "full" && (
+                    <><strong>완전 허용 단계</strong> · 내 단어장으로 옮겨서 수정·엑셀 다운로드·프린트까지 모두 가능합니다.</>
+                  )}
+                </span>
+              </div>
+              {canCopyToMyVocab && (
+                <Button size="sm" onClick={handleCopyToMyVocabulary} disabled={copyingToMyVocab}>
+                  <FolderPlus className="w-4 h-4 mr-1.5" />
+                  {copyingToMyVocab ? "옮기는 중..." : "내 단어장으로 옮기기"}
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        )}
+
         {vocabulary.description && <Card className="mb-6"><CardContent className="p-4"><p className="text-muted-foreground">{vocabulary.description}</p></CardContent></Card>}
         <div className="flex gap-3 mb-4">
           <Button
@@ -591,7 +939,7 @@ const VocabularyDetail = () => {
                   >
                     {ch.name}
                   </Button>
-                  {isOwner && !showFavoritesOnly && selectedChapter === ch.id && (
+                  {canEdit && !showFavoritesOnly && selectedChapter === ch.id && (
                     <div className="flex ml-1">
                       <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => { setEditingChapterId(ch.id); setEditingChapterName(ch.name); }}>
                         <Pencil className="w-3 h-3" />
@@ -623,50 +971,39 @@ const VocabularyDetail = () => {
           </div>
         )}
 
-        {/* Print, app install & share buttons - available to all viewers */}
+        {/* Print, app install & share buttons */}
         <div className="flex gap-2 mb-4 flex-wrap">
           <InstallAppButton compact />
-          <Button variant="outline" size="sm" onClick={() => setPrintOpen(true)}>
-            <Printer className="w-4 h-4 mr-1" />단어 리스트 프린트
-          </Button>
-          {vocabulary.is_public && (
+          {canPrint && (
+            <Button variant="outline" size="sm" onClick={() => setPrintOpen(true)}>
+              <Printer className="w-4 h-4 mr-1" />단어 리스트 프린트
+            </Button>
+          )}
+          {vocabulary.is_public && !isRestrictedCopy && (
             <Button variant="outline" size="sm" onClick={copyShareLink}>
               <Link2 className="w-4 h-4 mr-1" />공유 링크 복사
             </Button>
           )}
-          {!vocabulary.is_public && isOwner && !isLocalVocab(id) && (
-            linkShareStatus?.enabled && linkShareStatus.token ? (
-              <>
-                <Button variant="outline" size="sm" onClick={() => copyPrivateShareLink(linkShareStatus.token!)}>
-                  <Link2 className="w-4 h-4 mr-1" />비공개 공유 링크 복사
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={linkShareLoading}
-                  onClick={() => handleTogglePrivateLinkShare(true, true)}
-                >
-                  <RefreshCw className="w-3.5 h-3.5 mr-1" />링크 재발급
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={linkShareLoading}
-                  onClick={() => handleTogglePrivateLinkShare(false)}
-                >
-                  <Unlink className="w-3.5 h-3.5 mr-1" />링크 공유 끄기
-                </Button>
-              </>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={linkShareLoading}
-                onClick={() => handleTogglePrivateLinkShare(true)}
-              >
-                <Link2 className="w-4 h-4 mr-1" />링크로만 공유
-              </Button>
-            )
+          {!vocabulary.is_public && canManageSharing && linkShareStatus?.enabled && linkShareStatus.token && (
+            <Button variant="outline" size="sm" onClick={() => copyPrivateShareLink(linkShareStatus.token!)}>
+              <Link2 className="w-4 h-4 mr-1" />비공개 공유 링크 복사
+            </Button>
+          )}
+          {canManageSharing && (
+            <Button variant="outline" size="sm" onClick={openShareSettingsDialog}>
+              <Settings2 className="w-4 h-4 mr-1" />
+              공유 설정
+              {(vocabulary.is_public || linkShareStatus?.enabled) && (
+                <span className="ml-1 text-xs text-muted-foreground">
+                  ({!vocabulary.is_public && linkShareStatus?.accessScope === "invited" ? "초대됨 · " : ""}
+                  {sharePermission === "standard"
+                    ? "일반"
+                    : sharePermission === "restricted_copy"
+                      ? "제한적 허용"
+                      : "완전 허용"})
+                </span>
+              )}
+            </Button>
           )}
         </div>
 
@@ -738,7 +1075,7 @@ const VocabularyDetail = () => {
         )}
 
         {/* Owner actions */}
-        {isOwner && (
+        {canEdit && (
           <div className="flex gap-2 mb-4 flex-wrap">
             <Button variant="outline" size="sm" onClick={() => setShowAddChapter(true)}>
               <Plus className="w-4 h-4 mr-1" />챕터 추가
@@ -764,7 +1101,7 @@ const VocabularyDetail = () => {
                   ? chapters.find(c => c.id === selectedChapter)?.name || "챕터 단어"
                   : "전체 단어"} ({filteredWords.length})
             </h3>
-            {isOwner && !showFavoritesOnly && <Button size="sm" variant="outline" onClick={() => setShowAddWord(true)}><Plus className="w-4 h-4 mr-1" />추가</Button>}
+            {canEdit && !showFavoritesOnly && <Button size="sm" variant="outline" onClick={() => setShowAddWord(true)}><Plus className="w-4 h-4 mr-1" />추가</Button>}
           </div>
 
           {selectionMode && (
@@ -828,7 +1165,7 @@ const VocabularyDetail = () => {
                         </div>
                         <p className="text-muted-foreground mt-1">{word.meaning}</p>
                       </div>
-                      {isOwner && !selectionMode && (
+                      {canEdit && !selectionMode && (
                         <div className="flex gap-1">
                           <Button variant="ghost" size="icon" onClick={() => setEditingWordId(word.id)}><Edit className="w-3.5 h-3.5" /></Button>
                           <Button variant="ghost" size="icon" className="text-destructive" onClick={() => handleDeleteWord(word.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
@@ -899,7 +1236,7 @@ const VocabularyDetail = () => {
       </Dialog>
 
       <PrintWordList
-        open={printOpen}
+        open={printOpen && canPrint}
         onOpenChange={setPrintOpen}
         words={filteredWords as any}
         title={
@@ -911,6 +1248,41 @@ const VocabularyDetail = () => {
               : "")
         }
       />
+
+      <Dialog open={shareDialogOpen} onOpenChange={setShareDialogOpen}>
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>단어장 공유 설정</DialogTitle>
+            <DialogDescription>
+              {vocabulary.is_public
+                ? "공개 단어장을 보는 사용자의 허용 단계를 설정하세요."
+                : "Google Docs처럼 비공개 링크의 접근 대상과 허용 단계를 설정하세요."}
+            </DialogDescription>
+          </DialogHeader>
+          <ShareSettingsCard
+            isPublic={Boolean(vocabulary.is_public)}
+            linkShareEnabled={draftLinkEnabled}
+            onLinkShareEnabledChange={setDraftLinkEnabled}
+            shareLinkToken={linkShareStatus?.token || null}
+            accessScope={draftAccessScope}
+            onAccessScopeChange={setDraftAccessScope}
+            invitedEmails={draftInvitedEmails}
+            onInvitedEmailsChange={setDraftInvitedEmails}
+            sharePermission={draftSharePermission}
+            onSharePermissionChange={setDraftSharePermission}
+            onRegenerateLink={handleRegenerateShareToken}
+            regenerating={regeneratingLink}
+          />
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setShareDialogOpen(false)}>
+              취소
+            </Button>
+            <Button onClick={handleSaveShareSettings} disabled={savingShareSettings}>
+              {savingShareSettings ? "저장 중..." : "저장"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!dictionaryWord} onOpenChange={() => setDictionaryWord(null)}>
         <DialogContent><DialogHeader><DialogTitle>{dictionaryWord}</DialogTitle></DialogHeader></DialogContent>

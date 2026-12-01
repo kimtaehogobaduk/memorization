@@ -25,7 +25,10 @@ import { studyNotes } from "@/lib/studyNotes";
 import {
   fetchLinkSharedVocabulary,
   getActiveShareToken,
+  getCachedVocabRestriction,
   getShareLinkStatus,
+  getSharePolicy,
+  getVocabRestriction,
   storeActiveShareToken,
   syncShareLinkIfActive,
 } from "@/services/analyticsApi";
@@ -64,6 +67,7 @@ const Quiz = () => {
   // Shared vocabulary quiz defaults state
   const [isSharedVocab, setIsSharedVocab] = useState(false);
   const [isOwner, setIsOwner] = useState(false);
+  const [canExportPaper, setCanExportPaper] = useState(true);
   const [existingCoverImageUrl, setExistingCoverImageUrl] = useState<string | null>(null);
   const [creatorDefaults, setCreatorDefaults] = useState<SharedQuizDefaults | null>(null);
   const [hasUserOverride, setHasUserOverride] = useState(false);
@@ -156,6 +160,7 @@ const Quiz = () => {
         setWordCount(count);
         setIsSharedVocab(false);
         setIsOwner(false);
+        setCanExportPaper(vocab?.share_restriction !== "restricted_copy");
         setCreatorDefaults(null);
         return;
       }
@@ -178,7 +183,11 @@ const Quiz = () => {
         setWordCount(count);
         const shared = Boolean(cached.vocabulary.is_public);
         setIsSharedVocab(shared);
-        setIsOwner(cached.vocabulary.user_id === user.id);
+        const offlineOwnerMatch = cached.vocabulary.user_id === user.id;
+        setIsOwner(offlineOwnerMatch);
+        setCanExportPaper(
+          offlineOwnerMatch ? getCachedVocabRestriction(id)?.permission !== "restricted_copy" : false,
+        );
         setExistingCoverImageUrl(cached.vocabulary.cover_image_url ?? null);
         if (shared) {
           const parsedCreator = parseSharedQuizDefaults(cached.vocabulary.cover_image_url);
@@ -264,6 +273,17 @@ const Quiz = () => {
         }
         setIsSharedVocab(shared);
 
+        const ownerMatch = Boolean(user?.id && vocab.user_id === user.id);
+        setIsOwner(ownerMatch);
+
+        if (ownerMatch && id) {
+          const restriction = await getVocabRestriction(id).catch(() => null);
+          setCanExportPaper(restriction?.permission !== "restricted_copy");
+        } else if (id) {
+          const policy = await getSharePolicy(id, activeShareToken).catch(() => null);
+          setCanExportPaper(policy?.sharePermission === "full");
+        }
+
         if (shared && id) {
           const parsedCreator = parseSharedQuizDefaults(vocab.cover_image_url);
           setCreatorDefaults(parsedCreator);
@@ -295,6 +315,7 @@ const Quiz = () => {
           ).length;
           setWordCount(totalWords);
           setIsSharedVocab(true);
+          setCanExportPaper(bundle.sharePermission === "full");
           const parsedCreator = parseSharedQuizDefaults(sharedVocab.cover_image_url as string | null);
           setCreatorDefaults(parsedCreator);
           const userPrefs = getUserQuizPrefsForVocab(user?.id, id);
@@ -357,20 +378,26 @@ const Quiz = () => {
   };
 
 
-  const exportToTestPaper = () => exportQuizTestPaper({
-    id,
-    chapterId,
-    userId: user?.id,
-    vocabularyName,
-    chapterName,
-    quizType,
-    questionType,
-    choiceCount,
-    questionCount,
-    isRandomOrder,
-    aiDifficulty,
-    aiCustomRequest,
-  });
+  const exportToTestPaper = () => {
+    if (!canExportPaper) {
+      toast.error("현재 공유 허용 단계에서는 시험지로 내보낼 수 없습니다.");
+      return;
+    }
+    return exportQuizTestPaper({
+      id,
+      chapterId,
+      userId: user?.id,
+      vocabularyName,
+      chapterName,
+      quizType,
+      questionType,
+      choiceCount,
+      questionCount,
+      isRandomOrder,
+      aiDifficulty,
+      aiCustomRequest,
+    });
+  };
   const startQuiz = () => {
     if (!online && (quizType === "ai" || quizType === "sentence")) {
       toast.error("AI 퀴즈는 인터넷 연결 후 사용할 수 있어요.");
@@ -816,16 +843,18 @@ const Quiz = () => {
             퀴즈 시작하기
           </Button>
 
-          <Button
-            onClick={exportToTestPaper}
-            variant="outline"
-            className="w-full"
-            size="lg"
-            disabled={wordCount === 0}
-          >
-            <Printer className="w-5 h-5 mr-2" />
-            시험지로 내보내기
-          </Button>
+          {canExportPaper && (
+            <Button
+              onClick={exportToTestPaper}
+              variant="outline"
+              className="w-full"
+              size="lg"
+              disabled={wordCount === 0}
+            >
+              <Printer className="w-5 h-5 mr-2" />
+              시험지로 내보내기
+            </Button>
+          )}
         </div>
       </div>
     </div>
