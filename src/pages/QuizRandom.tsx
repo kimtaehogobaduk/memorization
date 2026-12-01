@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
+import { answersMatch } from "@/lib/answerMatching";
 
 interface Word {
   id: string;
@@ -253,7 +254,7 @@ const QuizRandom = () => {
     if (isSubmitted || !userAnswer.trim()) return;
     const current = plan[currentIndex];
     const correctAnswer = current.word.word;
-    const correct = userAnswer.trim().toLowerCase() === correctAnswer.toLowerCase();
+    const correct = answersMatch(userAnswer, correctAnswer);
 
     setIsSubmitted(true);
     setIsCorrect(correct);

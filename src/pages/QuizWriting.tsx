@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { apiValidateMeaning } from "@/services/api";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
+import { normalizeAnswer as normalizeText, answersMatch } from "@/lib/answerMatching";
 
 interface Word {
   id: string;
@@ -150,10 +151,6 @@ const QuizWriting = () => {
     }
   };
 
-  const normalizeText = (text: string) => {
-    return text.toLowerCase().replace(/[\s,?.!]/g, "");
-  };
-
   // Check if user's meaning answer matches any part of the stored meaning
   const checkMeaningLocally = (userAns: string, correctMeaning: string): boolean => {
     const normalized = normalizeText(userAns);
@@ -185,9 +182,7 @@ const QuizWriting = () => {
 
     if (questionType === "meaning-to-word") {
       // Original: type the word
-      const normalized = normalizeText(userAnswer);
-      const correctNormalized = normalizeText(currentWord.word);
-      correct = normalized === correctNormalized;
+      correct = answersMatch(userAnswer, currentWord.word);
     } else {
       // word-to-meaning: type the meaning
       setIsChecking(true);
