@@ -317,8 +317,8 @@ const EditVocabulary = () => {
       toast.error("단어를 입력해주세요.");
       return;
     }
-    if (wordList.length > 200) {
-      toast.error("최대 200개까지 입력 가능합니다.");
+    if (wordList.length > 2000) {
+      toast.error("최대 2000개까지 입력 가능합니다.");
       return;
     }
 
@@ -440,18 +440,18 @@ const EditVocabulary = () => {
           },
           match: { id },
         });
-        if (!result.offline && id) {
+        if (id && navigator.onLine) {
           if (isPublic) {
-            await updateSharePolicy(id, sharePermission).catch(() => {});
+            await updateSharePolicy(id, sharePermission);
             if (linkShareEnabled) {
-              await upsertShareLink(id, false, { accessScope, invitedEmails, sharePermission }).catch(() => {});
+              await upsertShareLink(id, false, { accessScope, invitedEmails, sharePermission });
             }
           } else {
             await upsertShareLink(id, linkShareEnabled, {
               accessScope,
               invitedEmails,
               sharePermission,
-            }).catch(() => {});
+            });
           }
         }
         toast.success(result.offline ? "기기에 저장했어요. 인터넷 연결 시 자동 동기화됩니다." : "단어장이 수정되었습니다!");
