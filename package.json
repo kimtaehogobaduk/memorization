@@ -4,7 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently \"npx tsx server/index.ts\" \"vite\"",
+    "dev": "tsx server/index.ts",
+    "start": "NODE_ENV=production tsx server/index.ts",
     "server": "npx tsx server/index.ts",
     "frontend": "vite",
     "build": "vite build",

@@ -15,14 +15,8 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       host: "0.0.0.0",
-      port: 8080,
+      port: 3000,
       allowedHosts: true,
-      proxy: {
-        "/api": {
-          target: "http://localhost:3001",
-          changeOrigin: true,
-        },
-      },
     },
     plugins: [
       react(),
@@ -34,6 +28,7 @@ export default defineConfig(({ mode }) => {
         devOptions: { enabled: false },
         includeAssets: ["icons/favicon.png", "icons/apple-touch-icon.png"],
         workbox: {
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ["**/*.{js,css,html,png,jpg,svg,webmanifest}"],
           navigateFallback: "/index.html",
           navigateFallbackDenylist: [/^\/~oauth/],

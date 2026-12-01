@@ -1,3 +1,5 @@
+import path from "path";
+import { fileURLToPath } from "url";
 import cors from "cors";
 import express from "express";
 import { PORT } from "./config";
@@ -9,21 +11,46 @@ import { handleGetWordMeaning } from "./routes/wordMeaning";
 import { handleGradeSentence } from "./routes/gradeSentence";
 import { handleValidateMeaning } from "./routes/validateMeaning";
 
-const app = express();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
 
-app.use(cors());
-app.use(express.json({ limit: "50mb" }));
+async function startServer() {
+  const app = express();
 
-app.post("/api/get-word-meaning", handleGetWordMeaning);
-app.post("/api/validate-meaning", handleValidateMeaning);
-app.post("/api/grade-sentence", handleGradeSentence);
-app.post("/api/generate-ai-quiz", handleGenerateAiQuiz);
-app.post("/api/extract-vocabulary", handleExtractVocabulary);
-app.post("/api/generate-vocabularies", handleGenerateVocabularies);
-app.post("/api/delete-user", handleDeleteUser);
-app.get("/api/admin/users", handleGetAdminUsers);
-app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  app.use(cors());
+  app.use(express.json({ limit: "50mb" }));
 
-app.listen(PORT, () => {
-  console.log(`API server running on port ${PORT}`);
+  app.post("/api/get-word-meaning", handleGetWordMeaning);
+  app.post("/api/validate-meaning", handleValidateMeaning);
+  app.post("/api/grade-sentence", handleGradeSentence);
+  app.post("/api/generate-ai-quiz", handleGenerateAiQuiz);
+  app.post("/api/extract-vocabulary", handleExtractVocabulary);
+  app.post("/api/generate-vocabularies", handleGenerateVocabularies);
+  app.post("/api/delete-user", handleDeleteUser);
+  app.get("/api/admin/users", handleGetAdminUsers);
+  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+
+  if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(rootDir, "dist");
+    app.use(express.static(distDir));
+    app.get("/{*splat}", (_req, res) => {
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
 });

@@ -8,18 +8,25 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { uploadImageWithRetry, validateImageFile } from "@/utils/imageUpload";
 import { apiGetWordMeaning } from "@/services/api";
-import { Plus, Trash2, Sparkles, Loader2, Upload, List } from "lucide-react";
+import { Plus, Trash2, Sparkles, Loader2, Upload, List, SlidersHorizontal } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import { WordManager } from "@/components/WordManager";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary } from "@/utils/localVocabHelper";
 import { localStorageService } from "@/services/localStorageService";
 import { getOfflineVocabularyBundle, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import {
+  DEFAULT_SHARED_QUIZ_SETTINGS,
+  encodeSharedQuizDefaults,
+  parseSharedQuizDefaults,
+  type SharedQuizDefaults,
+} from "@/lib/sharedQuizDefaults";
 
 interface Chapter {
   id: string;
@@ -83,6 +90,10 @@ const EditVocabulary = () => {
   const [description, setDescription] = useState("");
   const [language, setLanguage] = useState("english");
   const [isPublic, setIsPublic] = useState(false);
+  const [isSharedInGroup, setIsSharedInGroup] = useState(false);
+  const [existingCoverImageUrl, setExistingCoverImageUrl] = useState<string | null>(null);
+  const [useCustomQuizDefaults, setUseCustomQuizDefaults] = useState(false);
+  const [quizDefaults, setQuizDefaults] = useState<SharedQuizDefaults>(DEFAULT_SHARED_QUIZ_SETTINGS);
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [words, setWords] = useState<Word[]>([]);
   const [activeTab, setActiveTab] = useState("info");
@@ -113,6 +124,18 @@ const EditVocabulary = () => {
     setWords(localWords.map(w => ({ id: w.id, chapter_id: w.chapter_id ?? null, word: w.word, meaning: w.meaning, example: w.example || "", note: w.note || "", part_of_speech: w.part_of_speech || "", order_index: w.order_index })));
   };
 
+  const applyLoadedQuizDefaults = (coverImageUrl: string | null | undefined) => {
+    setExistingCoverImageUrl(coverImageUrl ?? null);
+    const parsed = parseSharedQuizDefaults(coverImageUrl);
+    if (parsed) {
+      setUseCustomQuizDefaults(true);
+      setQuizDefaults(parsed);
+    } else {
+      setUseCustomQuizDefaults(false);
+      setQuizDefaults(DEFAULT_SHARED_QUIZ_SETTINGS);
+    }
+  };
+
   const loadCachedVocabulary = async () => {
     if (!user || !id) return false;
     const cached = await getOfflineVocabularyBundle(user.id, id);
@@ -121,6 +144,7 @@ const EditVocabulary = () => {
     setDescription(cached.vocabulary.description || "");
     setLanguage(cached.vocabulary.language);
     setIsPublic(cached.vocabulary.is_public || false);
+    applyLoadedQuizDefaults(cached.vocabulary.cover_image_url);
     setChapters(cached.chapters as any);
     setWords(cached.words as any);
     return true;
@@ -131,7 +155,22 @@ const EditVocabulary = () => {
       if (!navigator.onLine && await loadCachedVocabulary()) return;
       const { data: vocab, error } = await supabase.from("vocabularies").select("*").eq("id", id).single();
       if (error) throw error;
-      if (vocab) { setName(vocab.name); setDescription(vocab.description || ""); setLanguage(vocab.language); setIsPublic(vocab.is_public || false); }
+      if (vocab) {
+        setName(vocab.name);
+        setDescription(vocab.description || "");
+        setLanguage(vocab.language);
+        setIsPublic(vocab.is_public || false);
+        applyLoadedQuizDefaults(vocab.cover_image_url);
+        if (!vocab.is_public && id) {
+          const [{ data: gv }, { data: grp }] = await Promise.all([
+            supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
+            supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
+          ]);
+          setIsSharedInGroup(Boolean((gv && gv.length > 0) || (grp && grp.length > 0)));
+        } else {
+          setIsSharedInGroup(false);
+        }
+      }
       const { data: chaptersData } = await supabase.from("chapters").select("*").eq("vocabulary_id", id).order("order_index");
       setChapters(chaptersData || []);
       const { data: wordsData } = await supabase.from("words").select("*").eq("vocabulary_id", id).order("order_index");
@@ -337,7 +376,22 @@ const EditVocabulary = () => {
         toast.success("단어장이 수정되었습니다!");
       } else {
         if (!user) throw new Error("로그인이 필요합니다.");
-        const result = await mutateVocabularyData(user.id, { table: "vocabularies", operation: "update", payload: { name, description, language, is_public: isPublic }, match: { id } });
+        const isSharedVocab = isPublic || isSharedInGroup;
+        const coverImagePayload = isSharedVocab
+          ? encodeSharedQuizDefaults(useCustomQuizDefaults ? quizDefaults : null, existingCoverImageUrl)
+          : encodeSharedQuizDefaults(null, existingCoverImageUrl);
+        const result = await mutateVocabularyData(user.id, {
+          table: "vocabularies",
+          operation: "update",
+          payload: {
+            name,
+            description,
+            language,
+            is_public: isPublic,
+            cover_image_url: coverImagePayload,
+          },
+          match: { id },
+        });
         toast.success(result.offline ? "기기에 저장했어요. 인터넷 연결 시 자동 동기화됩니다." : "단어장이 수정되었습니다!");
       }
       navigate(`/vocabularies/${id}`);
@@ -386,7 +440,196 @@ const EditVocabulary = () => {
             {!isLocal && <TabsTrigger value="chapters">챕터</TabsTrigger>}
             <TabsTrigger value="words">단어</TabsTrigger>
           </TabsList>
-          <TabsContent value="info"><Card><CardContent className="p-6 space-y-4"><div className="space-y-2"><Label htmlFor="name">단어장 이름</Label><Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="단어장 이름" /></div><div className="space-y-2"><Label htmlFor="description">설명</Label><Textarea id="description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="단어장 설명" rows={3} /></div><div className="space-y-2"><Label htmlFor="language">언어</Label><Select value={language} onValueChange={setLanguage}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="english">영어</SelectItem><SelectItem value="chinese">중국어</SelectItem><SelectItem value="japanese">일본어</SelectItem><SelectItem value="korean">한국어</SelectItem></SelectContent></Select></div><div className="flex items-center justify-between"><Label htmlFor="is-public">공개 단어장</Label><Switch id="is-public" checked={isPublic} onCheckedChange={setIsPublic} /></div><Button onClick={handleSave} disabled={loading} className="w-full">{loading ? "저장 중..." : "저장"}</Button></CardContent></Card></TabsContent>
+          <TabsContent value="info">
+            <Card>
+              <CardContent className="p-6 space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="name">단어장 이름</Label>
+                  <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="단어장 이름" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="description">설명</Label>
+                  <Textarea id="description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="단어장 설명" rows={3} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="language">언어</Label>
+                  <Select value={language} onValueChange={setLanguage}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="english">영어</SelectItem>
+                      <SelectItem value="chinese">중국어</SelectItem>
+                      <SelectItem value="japanese">일본어</SelectItem>
+                      <SelectItem value="korean">한국어</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="is-public">공개 단어장</Label>
+                  <Switch id="is-public" checked={isPublic} onCheckedChange={setIsPublic} />
+                </div>
+
+                {!isLocal && (isPublic || isSharedInGroup) && (
+                  <div className="rounded-lg border border-border bg-muted/20 p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <Label htmlFor="use-custom-quiz-defaults" className="flex items-center gap-1.5 font-semibold">
+                          <SlidersHorizontal className="w-4 h-4 text-primary" />
+                          공유 단어장 기본 퀴즈 설정
+                        </Label>
+                        <p className="text-xs text-muted-foreground">
+                          다른 사용자가 이 단어장의 퀴즈를 열 때 적용할 기본 설정을 지정합니다. (사용자가 직접 변경 가능)
+                        </p>
+                      </div>
+                      <Switch
+                        id="use-custom-quiz-defaults"
+                        checked={useCustomQuizDefaults}
+                        onCheckedChange={setUseCustomQuizDefaults}
+                      />
+                    </div>
+
+                    {useCustomQuizDefaults && (
+                      <div className="space-y-4 pt-2 border-t border-border">
+                        <div className="space-y-2">
+                          <Label>기본 퀴즈 유형</Label>
+                          <Select
+                            value={quizDefaults.quizType}
+                            onValueChange={(v) => setQuizDefaults((prev) => ({ ...prev, quizType: v as SharedQuizDefaults["quizType"] }))}
+                          >
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="multiple">객관식</SelectItem>
+                              <SelectItem value="writing">주관식</SelectItem>
+                              <SelectItem value="matching">단어 짝짓기</SelectItem>
+                              <SelectItem value="sentence">단어로 문장 작성</SelectItem>
+                              <SelectItem value="random">모든 유형 랜덤풀기</SelectItem>
+                              <SelectItem value="ai">AI로 출제</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        {(quizDefaults.quizType === "multiple" || quizDefaults.quizType === "writing") && (
+                          <div className="space-y-2">
+                            <Label>기본 문제 유형</Label>
+                            <Select
+                              value={quizDefaults.questionType}
+                              onValueChange={(v) => setQuizDefaults((prev) => ({ ...prev, questionType: v as SharedQuizDefaults["questionType"] }))}
+                            >
+                              <SelectTrigger><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="meaning-to-word">뜻 → 단어</SelectItem>
+                                <SelectItem value="word-to-meaning">단어 → 뜻</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+
+                        {(quizDefaults.quizType === "multiple" || quizDefaults.quizType === "random") && (
+                          <div className="space-y-2">
+                            <Label>기본 보기 개수: {quizDefaults.choiceCount}개</Label>
+                            <Slider
+                              value={[quizDefaults.choiceCount]}
+                              onValueChange={(v) => setQuizDefaults((prev) => ({ ...prev, choiceCount: v[0] }))}
+                              min={3}
+                              max={6}
+                              step={1}
+                            />
+                          </div>
+                        )}
+
+                        {quizDefaults.quizType === "matching" && (
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <Label className="block">동적 교체 모드</Label>
+                              <p className="text-xs text-muted-foreground">맞춘 단어가 사라지고 새 단어가 들어옵니다</p>
+                            </div>
+                            <Switch
+                              checked={quizDefaults.dynamicMatching}
+                              onCheckedChange={(checked) => setQuizDefaults((prev) => ({ ...prev, dynamicMatching: checked }))}
+                            />
+                          </div>
+                        )}
+
+                        {quizDefaults.quizType === "ai" && (
+                          <div className="space-y-3">
+                            <div className="space-y-2">
+                              <Label>기본 AI 난이도</Label>
+                              <Select
+                                value={quizDefaults.aiDifficulty}
+                                onValueChange={(v) => setQuizDefaults((prev) => ({ ...prev, aiDifficulty: v as SharedQuizDefaults["aiDifficulty"] }))}
+                              >
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="하">하</SelectItem>
+                                  <SelectItem value="중">중</SelectItem>
+                                  <SelectItem value="상">상</SelectItem>
+                                  <SelectItem value="극상">극상</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label>기본 AI 요청사항 (선택)</Label>
+                              <Textarea
+                                value={quizDefaults.aiCustomRequest}
+                                onChange={(e) => setQuizDefaults((prev) => ({ ...prev, aiCustomRequest: e.target.value }))}
+                                placeholder="예: 빈칸 채우기 위주로 출제해줘"
+                                rows={2}
+                                className="resize-none"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-2">
+                          <Label>기본 문항 수 (비워두면 전체 단어)</Label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={Math.max(1, words.length || 999)}
+                            placeholder={words.length > 0 ? `${words.length} (전체)` : "전체 단어"}
+                            value={quizDefaults.questionCount ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "") {
+                                setQuizDefaults((prev) => ({ ...prev, questionCount: null }));
+                              } else {
+                                const num = parseInt(val, 10);
+                                if (!isNaN(num) && num > 0) {
+                                  setQuizDefaults((prev) => ({ ...prev, questionCount: num }));
+                                }
+                              }
+                            }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between">
+                          <Label>랜덤 순서</Label>
+                          <Switch
+                            checked={quizDefaults.isRandomOrder}
+                            onCheckedChange={(checked) => setQuizDefaults((prev) => ({ ...prev, isRandomOrder: checked }))}
+                          />
+                        </div>
+
+                        {quizDefaults.quizType !== "matching" && (
+                          <div className="space-y-2">
+                            <Label>답 표시 후 대기 시간: {quizDefaults.answerDelay}초</Label>
+                            <Slider
+                              value={[quizDefaults.answerDelay]}
+                              onValueChange={(v) => setQuizDefaults((prev) => ({ ...prev, answerDelay: v[0] }))}
+                              min={1.5}
+                              max={3}
+                              step={0.5}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <Button onClick={handleSave} disabled={loading} className="w-full">{loading ? "저장 중..." : "저장"}</Button>
+              </CardContent>
+            </Card>
+          </TabsContent>
           <TabsContent value="chapters"><div className="space-y-4"><Button onClick={addChapter} className="w-full"><Plus className="w-4 h-4 mr-2" />챕터 추가</Button>{chapters.map((chapter) => (<Card key={chapter.id}><CardContent className="p-4 flex items-center justify-between"><div><h3 className="font-semibold">{chapter.name}</h3>{chapter.description && <p className="text-sm text-muted-foreground">{chapter.description}</p>}</div><Button variant="ghost" size="icon" onClick={() => deleteChapter(chapter.id)}><Trash2 className="w-4 h-4 text-destructive" /></Button></CardContent></Card>))}</div></TabsContent>
           <TabsContent value="words"><div className="space-y-4"><div className="flex gap-2"><Button type="button" variant={wordInputMode === "single" ? "default" : "outline"} className="flex-1 flex items-center gap-2" onClick={() => setWordInputMode("single")}><Plus className="w-4 h-4" />단어 하나씩 추가</Button><Button type="button" variant={wordInputMode === "bulk" ? "default" : "outline"} className="flex-1 flex items-center gap-2" onClick={() => setWordInputMode("bulk")}><List className="w-4 h-4" />단어 일괄 입력 (AI)</Button></div>{wordInputMode === "bulk" ? <Card><CardContent className="p-6 space-y-4"><h3 className="text-lg font-semibold flex items-center gap-2"><Sparkles className="w-4 h-4" />단어 일괄 입력 (AI 자동 채우기)</h3><p className="text-sm text-muted-foreground">한 줄에 단어 하나씩 입력하세요. AI가 뜻, 품사, 예문 등을 자동으로 채워줍니다. (최대 200개)</p><Textarea value={bulkText} onChange={(e) => setBulkText(e.target.value)} placeholder={"apple\nbanana\ncomprehensive\nambiguous"} rows={10} disabled={bulkProcessing} /><div className="text-sm text-muted-foreground text-right">{bulkText.split("\n").filter(l => l.trim()).length}개 단어</div>{bulkProcessing && <div className="space-y-2"><Progress value={bulkTotal > 0 ? (bulkProgress / bulkTotal) * 100 : 0} /><p className="text-sm text-center text-muted-foreground">{bulkProgress} / {bulkTotal} 처리 중...</p></div>}{bulkResults.length > 0 && <div className="max-h-48 overflow-y-auto space-y-1">{bulkResults.map((r, i) => (<div key={i} className="flex items-center gap-2 text-sm"><span className={r.status === "done" ? "text-green-500" : r.status === "error" ? "text-destructive" : r.status === "loading" ? "text-primary" : "text-muted-foreground"}>{r.status === "done" ? "✓" : r.status === "error" ? "✗" : r.status === "loading" ? "⟳" : "·"}</span><span>{r.word}</span>{r.status === "loading" && <Loader2 className="w-3 h-3 animate-spin" />}</div>))}</div>}<Button onClick={handleBulkProcess} disabled={bulkProcessing || !bulkText.trim()} className="w-full">{bulkProcessing ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> AI 처리 중...</> : <><Sparkles className="w-4 h-4 mr-2" /> AI로 일괄 추가</>}</Button></CardContent></Card> : <><Button type="button" variant={aiAutoMeaning ? "default" : "outline"} className="w-full flex items-center gap-2" onClick={() => setAiAutoMeaning(!aiAutoMeaning)}><Sparkles className="w-4 h-4" />AI 자동 입력 (뜻/빈도/난이도/유의어/반의어/파생어){aiAutoMeaning && <span className="ml-auto text-xs">켜짐</span>}</Button><Card><CardContent className="p-6 space-y-4"><h3 className="text-lg font-semibold flex items-center gap-2"><Plus className="w-4 h-4" />새 단어 추가</h3><div className="grid grid-cols-1 md:grid-cols-3 gap-4"><div className="space-y-2"><Label>이미지 (선택)</Label>{newWord.image_url && <img src={newWord.image_url} alt="Preview" className="w-full h-32 object-cover rounded-lg mb-2" />}<label><div className="h-32 border-2 border-dashed border-border rounded-lg flex items-center justify-center bg-muted/30 cursor-pointer hover:bg-muted/50 transition-colors"><div className="text-center text-sm text-muted-foreground">{uploadingImage ? <div>업로드 중...</div> : <><Upload className="w-6 h-6 mx-auto mb-2" /><div>단어 이미지를</div><div>지정해 주세요</div></>}</div></div><input type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleImageUpload(file); }} disabled={uploadingImage} /></label></div><div className="md:col-span-2 space-y-3"><div className="space-y-2"><Label className="flex items-center gap-2">사용빈도{fetchingNewMeaning && <Loader2 className="w-3 h-3 animate-spin text-primary" />}</Label><div className="flex gap-1">{[1, 2, 3, 4, 5].map((star) => (<button key={star} type="button" onClick={() => setNewWord(prev => ({ ...prev, frequency: star }))} className="transition-colors"><span className={`text-2xl ${newWord.frequency >= star ? 'text-warning' : 'text-muted'}`}>{newWord.frequency >= star ? '★' : '☆'}</span></button>))}</div></div><div className="space-y-2"><Label>난이도</Label><div className="flex gap-1">{[1, 2, 3, 4, 5].map((star) => (<button key={star} type="button" onClick={() => setNewWord(prev => ({ ...prev, difficulty: star }))} className="transition-colors"><span className={`text-2xl ${newWord.difficulty >= star ? 'text-warning' : 'text-muted'}`}>{newWord.difficulty >= star ? '★' : '☆'}</span></button>))}</div></div></div></div><div className="space-y-2"><Label>단어</Label><Input value={newWord.word} onChange={(e) => handleNewWordChange(e.target.value)} /></div><div className="space-y-2"><Label>뜻</Label><Input value={newWord.meaning} onChange={(e) => setNewWord(prev => ({ ...prev, meaning: e.target.value }))} /></div><div className="space-y-2"><Label>예문 (선택)</Label><Input value={newWord.example} onChange={(e) => setNewWord(prev => ({ ...prev, example: e.target.value }))} /></div><div className="space-y-2"><Label>품사 (선택)</Label><Input value={newWord.part_of_speech} onChange={(e) => setNewWord(prev => ({ ...prev, part_of_speech: e.target.value }))} /></div><div className="space-y-2"><Label>유의어 (선택)</Label><Input value={newWord.synonyms} onChange={(e) => setNewWord(prev => ({ ...prev, synonyms: e.target.value }))} /></div><div className="space-y-2"><Label>반의어 (선택)</Label><Input value={newWord.antonyms} onChange={(e) => setNewWord(prev => ({ ...prev, antonyms: e.target.value }))} /></div><div className="space-y-2"><Label>메모 (선택)</Label><Input value={newWord.note} onChange={(e) => setNewWord(prev => ({ ...prev, note: e.target.value }))} /></div><Button onClick={handleAddWord} disabled={addingWord} className="w-full">{addingWord ? "추가 중..." : "추가"}</Button></CardContent></Card></>}</div></TabsContent>
         </Tabs>

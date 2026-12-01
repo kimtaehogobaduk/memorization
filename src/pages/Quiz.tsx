@@ -10,13 +10,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine } from "lucide-react";
+import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
-import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords } from "@/services/offlineVocabularyService";
+import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { exportQuizTestPaper } from "@/lib/quizTestPaper";
+import {
+  areQuizDefaultsEqual,
+  clearUserQuizPrefsForVocab,
+  DEFAULT_SHARED_QUIZ_SETTINGS,
+  encodeSharedQuizDefaults,
+  getUserQuizPrefsForVocab,
+  parseSharedQuizDefaults,
+  saveUserQuizPrefsForVocab,
+  type SharedQuizDefaults,
+} from "@/lib/sharedQuizDefaults";
 
 const Quiz = () => {
   const { id } = useParams<{ id: string }>();
@@ -39,69 +49,132 @@ const Quiz = () => {
   const [aiCustomRequest, setAiCustomRequest] = useState("");
   const [dynamicMatching, setDynamicMatching] = useState(false);
 
+  // Shared vocabulary quiz defaults state
+  const [isSharedVocab, setIsSharedVocab] = useState(false);
+  const [isOwner, setIsOwner] = useState(false);
+  const [existingCoverImageUrl, setExistingCoverImageUrl] = useState<string | null>(null);
+  const [creatorDefaults, setCreatorDefaults] = useState<SharedQuizDefaults | null>(null);
+  const [hasUserOverride, setHasUserOverride] = useState(false);
+  const [savingDefaults, setSavingDefaults] = useState(false);
+
   const chapterId = searchParams.get("chapter");
+
+  const getCurrentQuizSettings = (): SharedQuizDefaults => ({
+    quizType,
+    questionType,
+    choiceCount,
+    questionCount: questionCount === "" ? null : Number(questionCount),
+    isRandomOrder,
+    answerDelay: answerDelay[0],
+    aiDifficulty: aiDifficulty as SharedQuizDefaults["aiDifficulty"],
+    aiCustomRequest,
+    dynamicMatching,
+  });
+
+  const applyQuizSettings = (settings: SharedQuizDefaults, maxWords: number, fallbackDelay: number) => {
+    const safeQuizType = !navigator.onLine && (settings.quizType === "ai" || settings.quizType === "sentence")
+      ? "multiple"
+      : settings.quizType;
+    setQuizType(safeQuizType);
+    setQuestionType(settings.questionType);
+    setChoiceCount(settings.choiceCount);
+    if (settings.questionCount !== null && maxWords > 0) {
+      setQuestionCount(Math.min(settings.questionCount, maxWords));
+    } else {
+      setQuestionCount("");
+    }
+    setIsRandomOrder(settings.isRandomOrder);
+    setAnswerDelay([settings.answerDelay || fallbackDelay]);
+    setAiDifficulty(settings.aiDifficulty);
+    setAiCustomRequest(settings.aiCustomRequest);
+    setDynamicMatching(settings.dynamicMatching);
+  };
 
   useEffect(() => {
     if (id && !authLoading) {
-      loadQuizData();
-      loadUserSettings();
+      initializeQuizPage();
     }
   }, [id, chapterId, authLoading]);
 
-  const loadUserSettings = async () => {
+  const fetchUserAnswerDelay = async (): Promise<number> => {
     if (!user) {
       const local = getLocalSettings();
-      setAnswerDelay([local.answer_reveal_delay]);
-      return;
+      return local.answer_reveal_delay || 2;
     }
     try {
       const { data } = await supabase
         .from("user_settings")
         .select("answer_reveal_delay")
-        .eq("user_id", user?.id)
+        .eq("user_id", user.id)
         .single();
 
       if (data && data.answer_reveal_delay) {
-        setAnswerDelay([data.answer_reveal_delay]);
+        return data.answer_reveal_delay;
       }
     } catch (error) {
       console.error("Error loading user settings:", error);
     }
+    return 2;
   };
 
-  const loadOfflineQuizData = async () => {
-    if (!user || !id) return false;
-    const cached = await getOfflineVocabularyBundle(user.id, id);
-    if (!cached) return false;
-    setVocabularyName(cached.vocabulary.name);
-    if (chapterId) {
-      const chapter = await getOfflineChapter(user.id, chapterId);
-      if (chapter) setChapterName(chapter.name);
-    }
-    const words = await getOfflineWords(user.id, [id]);
-    setWordCount(chapterId ? words.filter(word => word.chapter_id === chapterId).length : words.length);
-    return true;
-  };
+  const initializeQuizPage = async () => {
+    const userDelay = await fetchUserAnswerDelay();
+    setAnswerDelay([userDelay]);
 
-  const loadQuizData = async () => {
     try {
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
         const words = loadLocalWords(id!);
         setWordCount(words.length);
+        setIsSharedVocab(false);
+        setIsOwner(false);
+        setCreatorDefaults(null);
         return;
       }
-      if (!navigator.onLine && await loadOfflineQuizData()) return;
+
+      const loadFromOffline = async (): Promise<boolean> => {
+        if (!user || !id) return false;
+        const cached = await getOfflineVocabularyBundle(user.id, id);
+        if (!cached) return false;
+        setVocabularyName(cached.vocabulary.name);
+        if (chapterId) {
+          const chapter = await getOfflineChapter(user.id, chapterId);
+          if (chapter) setChapterName(chapter.name);
+        }
+        const words = await getOfflineWords(user.id, [id]);
+        const count = chapterId ? words.filter(word => word.chapter_id === chapterId).length : words.length;
+        setWordCount(count);
+        const shared = Boolean(cached.vocabulary.is_public);
+        setIsSharedVocab(shared);
+        setIsOwner(cached.vocabulary.user_id === user.id);
+        setExistingCoverImageUrl(cached.vocabulary.cover_image_url ?? null);
+        if (shared) {
+          const parsedCreator = parseSharedQuizDefaults(cached.vocabulary.cover_image_url);
+          setCreatorDefaults(parsedCreator);
+          const userPrefs = getUserQuizPrefsForVocab(user.id, id);
+          setHasUserOverride(Boolean(userPrefs));
+          if (userPrefs) {
+            applyQuizSettings(userPrefs, count, userDelay);
+          } else if (parsedCreator) {
+            applyQuizSettings(parsedCreator, count, userDelay);
+          }
+        }
+        return true;
+      };
+
+      if (!navigator.onLine && await loadFromOffline()) return;
 
       const { data: vocab } = await supabase
         .from("vocabularies")
-        .select("name")
+        .select("name, user_id, is_public, cover_image_url")
         .eq("id", id)
         .single();
 
       if (vocab) {
         setVocabularyName(vocab.name);
+        setExistingCoverImageUrl(vocab.cover_image_url ?? null);
+        setIsOwner(Boolean(user?.id && vocab.user_id === user.id));
       }
 
       if (chapterId) {
@@ -126,11 +199,79 @@ const Quiz = () => {
       }
 
       const { count } = await query;
-      setWordCount(count || 0);
+      const totalWords = count || 0;
+      setWordCount(totalWords);
+
+      let shared = Boolean(vocab?.is_public);
+      if (!shared && user && id) {
+        const [{ data: gv }, { data: grp }] = await Promise.all([
+          supabase.from("group_vocabularies").select("id").eq("vocabulary_id", id).limit(1),
+          supabase.from("groups").select("id").eq("vocabulary_id", id).limit(1),
+        ]);
+        shared = Boolean((gv && gv.length > 0) || (grp && grp.length > 0));
+      }
+      setIsSharedVocab(shared);
+
+      if (shared && id) {
+        const parsedCreator = parseSharedQuizDefaults(vocab?.cover_image_url);
+        setCreatorDefaults(parsedCreator);
+        const userPrefs = getUserQuizPrefsForVocab(user?.id, id);
+        setHasUserOverride(Boolean(userPrefs));
+        if (userPrefs) {
+          applyQuizSettings(userPrefs, totalWords, userDelay);
+        } else if (parsedCreator) {
+          applyQuizSettings(parsedCreator, totalWords, userDelay);
+        }
+      } else {
+        setCreatorDefaults(null);
+        setHasUserOverride(false);
+      }
     } catch (error) {
       console.error("Error loading quiz data:", error);
-      if (await loadOfflineQuizData()) return;
+      if (user && id) {
+        const cached = await getOfflineVocabularyBundle(user.id, id);
+        if (cached) {
+          setVocabularyName(cached.vocabulary.name);
+          const words = await getOfflineWords(user.id, [id]);
+          setWordCount(chapterId ? words.filter(word => word.chapter_id === chapterId).length : words.length);
+          return;
+        }
+      }
       toast.error("퀴즈 데이터를 불러오는데 실패했습니다.");
+    }
+  };
+
+  const handleResetToCreatorDefaults = () => {
+    if (!id) return;
+    clearUserQuizPrefsForVocab(user?.id, id);
+    setHasUserOverride(false);
+    const target = creatorDefaults || DEFAULT_SHARED_QUIZ_SETTINGS;
+    applyQuizSettings(target, wordCount, answerDelay[0]);
+    toast.success("작성자가 설정한 기본값으로 되돌렸습니다.");
+  };
+
+  const handleSaveCreatorDefaults = async () => {
+    if (!id || !user || !isOwner || !isSharedVocab) return;
+    setSavingDefaults(true);
+    try {
+      const current = getCurrentQuizSettings();
+      const encoded = encodeSharedQuizDefaults(current, existingCoverImageUrl);
+      await mutateVocabularyData(user.id, {
+        table: "vocabularies",
+        operation: "update",
+        payload: { cover_image_url: encoded },
+        match: { id },
+      });
+      setExistingCoverImageUrl(encoded);
+      setCreatorDefaults(current);
+      clearUserQuizPrefsForVocab(user.id, id);
+      setHasUserOverride(false);
+      toast.success("현재 퀴즈 설정을 공유 단어장 기본값으로 저장했습니다!");
+    } catch (error) {
+      console.error("Error saving shared quiz defaults:", error);
+      toast.error("기본 퀴즈 설정 저장에 실패했습니다.");
+    } finally {
+      setSavingDefaults(false);
     }
   };
 
@@ -153,6 +294,16 @@ const Quiz = () => {
     if (!online && (quizType === "ai" || quizType === "sentence")) {
       toast.error("AI 퀴즈는 인터넷 연결 후 사용할 수 있어요.");
       return;
+    }
+    if (isSharedVocab && id) {
+      const current = getCurrentQuizSettings();
+      if (!creatorDefaults || !areQuizDefaultsEqual(current, creatorDefaults)) {
+        saveUserQuizPrefsForVocab(user?.id, id, current);
+        setHasUserOverride(true);
+      } else if (hasUserOverride) {
+        clearUserQuizPrefsForVocab(user?.id, id);
+        setHasUserOverride(false);
+      }
     }
     const params = new URLSearchParams({
       random: isRandomOrder.toString(),
@@ -269,6 +420,56 @@ const Quiz = () => {
             </CardDescription>
           </CardHeader>
         </Card>
+
+        {isSharedVocab && (creatorDefaults || isOwner) && (
+          <Card className="border-primary/30 bg-primary/5">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-sm">
+                <SlidersHorizontal className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                <div>
+                  {creatorDefaults ? (
+                    <>
+                      <p className="font-medium">
+                        {hasUserOverride
+                          ? "내가 변경한 퀴즈 설정이 적용되어 있습니다."
+                          : "공유 단어장 작성자가 지정한 기본 퀴즈 설정이 적용되었습니다."}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        아래 설정은 자유롭게 변경해서 풀 수 있으며, 변경 시 내 기기에 기억됩니다.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-medium">공유 단어장 기본 퀴즈 설정</p>
+                      <p className="text-xs text-muted-foreground">
+                        원하는 퀴즈 설정을 고른 뒤 다른 사용자에게 추천할 기본값으로 저장할 수 있습니다.
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {creatorDefaults && (!areQuizDefaultsEqual(getCurrentQuizSettings(), creatorDefaults) || hasUserOverride) && (
+                  <Button variant="outline" size="sm" onClick={handleResetToCreatorDefaults}>
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                    작성자 기본값
+                  </Button>
+                )}
+                {isOwner && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleSaveCreatorDefaults}
+                    disabled={savingDefaults}
+                  >
+                    <Save className="w-3.5 h-3.5 mr-1" />
+                    {savingDefaults ? "저장 중..." : "현재 설정을 기본값으로 저장"}
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         <div>
           <h3 className="text-sm font-semibold mb-3">퀴즈 유형</h3>
