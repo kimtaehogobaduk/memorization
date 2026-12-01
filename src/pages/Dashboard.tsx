@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { useTutorial } from "@/hooks/useTutorial";
@@ -6,20 +6,50 @@ import { BottomNav } from "@/components/layout/BottomNav";
 import { TutorialOverlay } from "@/components/tutorial/TutorialOverlay";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { BookOpen, Users, Plus, Sparkles, Trophy, Target, Share2, Brain, Upload, Globe, Shield } from "lucide-react";
-import { motion } from "framer-motion";
+import { BookOpen, Users, Plus, Sparkles, Trophy, Target, Share2, Brain, Upload, Globe, Shield, RefreshCw } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import junsuk01 from "@/assets/junsuk-01.png";
 import junsuk30 from "@/assets/junsuk-30.png";
 import junsuk27 from "@/assets/junsuk-27.png";
 import { InstallAppButton } from "@/components/InstallAppButton";
+import {
+  DAILY_GOAL_MESSAGES,
+  HERO_GREETING_MESSAGES,
+  STUDY_TIP_MESSAGES,
+  pickInitialMessageIndex,
+} from "@/lib/studyMessages";
 
 const Dashboard = () => {
   const { user, loading, isAdmin } = useAuth();
   const navigate = useNavigate();
   const { showTutorial, completeTutorial, closeTutorial } = useTutorial();
+  const prefersReducedMotion = useReducedMotion();
+
+  const [heroIndex, setHeroIndex] = useState(() =>
+    pickInitialMessageIndex(HERO_GREETING_MESSAGES.length, "dash_hero_idx"),
+  );
+  const [goalIndex, setGoalIndex] = useState(() =>
+    pickInitialMessageIndex(DAILY_GOAL_MESSAGES.length, "dash_goal_idx"),
+  );
+  const [tipIndex, setTipIndex] = useState(() =>
+    pickInitialMessageIndex(STUDY_TIP_MESSAGES.length, "dash_tip_idx"),
+  );
 
   useEffect(() => {
-    // No redirect - dashboard is accessible without login
+    const heroTimer = window.setInterval(() => {
+      setHeroIndex((prev) => (prev + 1) % HERO_GREETING_MESSAGES.length);
+    }, 8000);
+    const goalTimer = window.setInterval(() => {
+      setGoalIndex((prev) => (prev + 1) % DAILY_GOAL_MESSAGES.length);
+    }, 6500);
+    const tipTimer = window.setInterval(() => {
+      setTipIndex((prev) => (prev + 1) % STUDY_TIP_MESSAGES.length);
+    }, 6000);
+    return () => {
+      window.clearInterval(heroTimer);
+      window.clearInterval(goalTimer);
+      window.clearInterval(tipTimer);
+    };
   }, []);
 
   if (loading) {
@@ -108,9 +138,20 @@ const Dashboard = () => {
                 <h1 className="text-5xl font-extrabold text-junsuk-blue drop-shadow-md">
                   준섹이와 함께! 🎉
                 </h1>
-                <p className="text-2xl text-foreground/90 font-medium">
-                  오늘도 즐겁게 공부해볼까요?
-                </p>
+                <div className="min-h-[2rem] flex items-center justify-center">
+                  <AnimatePresence mode="wait">
+                    <motion.p
+                      key={heroIndex}
+                      initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
+                      transition={{ duration: 0.25 }}
+                      className="text-2xl text-foreground/90 font-medium"
+                    >
+                      {HERO_GREETING_MESSAGES[heroIndex]}
+                    </motion.p>
+                  </AnimatePresence>
+                </div>
                 
                 <motion.div
                   initial={{ opacity: 0, scale: 0.8 }}
@@ -189,15 +230,38 @@ const Dashboard = () => {
                     className="w-full h-full object-contain"
                   />
                 </div>
-                <div className="flex-1">
-                  <h3 className="font-bold text-lg mb-1 text-success">오늘의 목표</h3>
-                  <p className="text-sm text-muted-foreground">
-                    새로운 단어 10개를 학습하고 복습해보세요!
-                  </p>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <h3 className="font-bold text-lg text-success">오늘의 목표</h3>
+                    <button
+                      type="button"
+                      onClick={() => setGoalIndex((prev) => (prev + 1) % DAILY_GOAL_MESSAGES.length)}
+                      className="text-muted-foreground hover:text-success transition-colors p-1 rounded-md"
+                      aria-label="다른 목표 보기"
+                      title="다른 목표 보기"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="min-h-[2.5rem] flex items-center">
+                    <AnimatePresence mode="wait">
+                      <motion.p
+                        key={goalIndex}
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={prefersReducedMotion ? undefined : { opacity: 0, y: -4 }}
+                        transition={{ duration: 0.25 }}
+                        className="text-sm text-muted-foreground cursor-pointer"
+                        onClick={() => setGoalIndex((prev) => (prev + 1) % DAILY_GOAL_MESSAGES.length)}
+                      >
+                        {DAILY_GOAL_MESSAGES[goalIndex]}
+                      </motion.p>
+                    </AnimatePresence>
+                  </div>
                 </div>
                 <Button 
                   size="sm" 
-                  className="bg-success hover:bg-success/90"
+                  className="bg-success hover:bg-success/90 shrink-0"
                   onClick={() => navigate("/vocabularies")}
                 >
                   시작
@@ -220,11 +284,34 @@ const Dashboard = () => {
                     className="w-full h-full object-contain"
                   />
                 </div>
-                <div className="flex-1">
-                  <h3 className="font-bold text-lg mb-1 text-junsuk-blue">학습 팁</h3>
-                  <p className="text-sm text-muted-foreground">
-                    매일 조금씩 꾸준히 하는 것이 가장 중요해요! 💪
-                  </p>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <h3 className="font-bold text-lg text-junsuk-blue">학습 팁</h3>
+                    <button
+                      type="button"
+                      onClick={() => setTipIndex((prev) => (prev + 1) % STUDY_TIP_MESSAGES.length)}
+                      className="text-muted-foreground hover:text-junsuk-blue transition-colors p-1 rounded-md"
+                      aria-label="다른 학습 팁 보기"
+                      title="다른 학습 팁 보기"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="min-h-[2.5rem] flex items-center">
+                    <AnimatePresence mode="wait">
+                      <motion.p
+                        key={tipIndex}
+                        initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={prefersReducedMotion ? undefined : { opacity: 0, y: -4 }}
+                        transition={{ duration: 0.25 }}
+                        className="text-sm text-muted-foreground cursor-pointer"
+                        onClick={() => setTipIndex((prev) => (prev + 1) % STUDY_TIP_MESSAGES.length)}
+                      >
+                        {STUDY_TIP_MESSAGES[tipIndex]}
+                      </motion.p>
+                    </AnimatePresence>
+                  </div>
                 </div>
               </CardContent>
             </Card>

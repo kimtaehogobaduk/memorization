@@ -11,12 +11,14 @@ import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { exportQuizTestPaper } from "@/lib/quizTestPaper";
+import { QUIZ_ENCOURAGEMENT_MESSAGES, pickInitialMessageIndex } from "@/lib/studyMessages";
 import {
   areQuizDefaultsEqual,
   clearUserQuizPrefsForVocab,
@@ -56,8 +58,19 @@ const Quiz = () => {
   const [creatorDefaults, setCreatorDefaults] = useState<SharedQuizDefaults | null>(null);
   const [hasUserOverride, setHasUserOverride] = useState(false);
   const [savingDefaults, setSavingDefaults] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
+  const [encouragementIndex, setEncouragementIndex] = useState(() =>
+    pickInitialMessageIndex(QUIZ_ENCOURAGEMENT_MESSAGES.length, "quiz_encouragement_idx"),
+  );
 
   const chapterId = searchParams.get("chapter");
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setEncouragementIndex((prev) => (prev + 1) % QUIZ_ENCOURAGEMENT_MESSAGES.length);
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const getCurrentQuizSettings = (): SharedQuizDefaults => ({
     quizType,
@@ -395,15 +408,29 @@ const Quiz = () => {
 
       {/* Junsuk study encouragement */}
       <div className="max-w-screen-xl mx-auto px-4 pt-4">
-        <div className="bg-gradient-card rounded-lg p-4 mb-4 flex items-center gap-4">
+        <div
+          className="bg-gradient-card rounded-lg p-4 mb-4 flex items-center gap-4 cursor-pointer"
+          onClick={() => setEncouragementIndex((prev) => (prev + 1) % QUIZ_ENCOURAGEMENT_MESSAGES.length)}
+          title="다른 응원 문구 보기"
+        >
           <img
             src={new URL('@/assets/junsuk-26.png', import.meta.url).href}
             alt="Junsuk studying hard"
-            className="w-16 h-16"
+            className="w-16 h-16 shrink-0"
           />
-          <div>
-            <p className="font-semibold text-sm">열심히 공부해봐요!</p>
-            <p className="text-xs text-muted-foreground">퀴즈 설정을 선택하고 시작해보세요</p>
+          <div className="min-h-[2.5rem] flex items-center">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={encouragementIndex}
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReducedMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.25 }}
+              >
+                <p className="font-semibold text-sm">{QUIZ_ENCOURAGEMENT_MESSAGES[encouragementIndex].title}</p>
+                <p className="text-xs text-muted-foreground">{QUIZ_ENCOURAGEMENT_MESSAGES[encouragementIndex].subtitle}</p>
+              </motion.div>
+            </AnimatePresence>
           </div>
         </div>
       </div>
