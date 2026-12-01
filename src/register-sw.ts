@@ -29,8 +29,71 @@ const shouldRefuse = !import.meta.env.PROD
   || isPreviewHostname(hostname)
   || new URLSearchParams(window.location.search).get("sw") === "off";
 
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+const VISIBILITY_THROTTLE_MS = 60 * 1000;
+
+const isActiveStudyOrFormRoute = (pathname: string): boolean => {
+  return (
+    /^\/quiz\/.+\/(multiple|writing|matching|random|ai|sentence)/.test(pathname) ||
+    /^\/study\//.test(pathname) ||
+    pathname === "/vocabularies/new" ||
+    /^\/vocabularies\/.+\/edit$/.test(pathname)
+  );
+};
+
 if (shouldRefuse) {
   void unregisterAppWorkers();
 } else if ("serviceWorker" in navigator) {
-  registerSW({ immediate: true });
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let refreshing = false;
+  let pendingReload = false;
+
+  const tryReloadForUpdate = () => {
+    if (refreshing || !pendingReload) return;
+    if (isActiveStudyOrFormRoute(window.location.pathname)) return;
+    refreshing = true;
+    window.location.reload();
+  };
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) return;
+    pendingReload = true;
+    tryReloadForUpdate();
+  });
+
+  window.addEventListener("popstate", tryReloadForUpdate);
+  const origPushState = window.history.pushState.bind(window.history);
+  window.history.pushState = (...args) => {
+    origPushState(...args);
+    tryReloadForUpdate();
+  };
+  const origReplaceState = window.history.replaceState.bind(window.history);
+  window.history.replaceState = (...args) => {
+    origReplaceState(...args);
+    tryReloadForUpdate();
+  };
+
+  registerSW({
+    immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+
+      let lastCheckAt = Date.now();
+      const checkForUpdate = () => {
+        if (!navigator.onLine) return;
+        lastCheckAt = Date.now();
+        void registration.update().catch(() => {});
+      };
+
+      void checkForUpdate();
+
+      window.setInterval(checkForUpdate, UPDATE_CHECK_INTERVAL_MS);
+      window.addEventListener("online", checkForUpdate);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && Date.now() - lastCheckAt >= VISIBILITY_THROTTLE_MS) {
+          checkForUpdate();
+        }
+      });
+    },
+  });
 }
