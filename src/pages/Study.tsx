@@ -11,6 +11,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineVocabularyBundle, getOfflineWords, getOfflineProgress, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import { studyNotes } from "@/lib/studyNotes";
 
 interface Word {
   id: string;
@@ -41,22 +42,34 @@ const Study = () => {
 
   const isRandom = searchParams.get("random") === "true";
   const chapterId = searchParams.get("chapter");
-  const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
+  const incorrectIds = searchParams.get("incorrectIds")?.split(",").filter(Boolean) || [];
 
   useEffect(() => {
     if (id && !authLoading) {
       loadWords();
     }
-  }, [id, authLoading]);
+  }, [id, authLoading, favoritesOnly]);
 
   const loadWords = async () => {
     try {
       setLoading(true);
+      const favoriteIdSet = favoritesOnly
+        ? studyNotes.getFavoriteIdsForVocabularies([id])
+        : null;
+
+      if (favoriteIdSet && favoriteIdSet.size === 0) {
+        setWords([]);
+        return;
+      }
 
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
         let wordsData = loadLocalWords(id!);
+        if (favoriteIdSet) {
+          wordsData = wordsData.filter(w => favoriteIdSet.has(w.id));
+        }
         if (incorrectIds.length > 0) {
           wordsData = wordsData.filter(w => incorrectIds.includes(w.id));
         }
@@ -72,6 +85,7 @@ const Study = () => {
         if (cached) setVocabularyName(cached.vocabulary.name);
         let wordsData = await getOfflineWords(user.id, [id!]);
         if (chapterId) wordsData = wordsData.filter(word => word.chapter_id === chapterId);
+        if (favoriteIdSet) wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
         if (incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
         if (isRandom && incorrectIds.length === 0) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
         setWords(wordsData);
@@ -106,6 +120,9 @@ const Study = () => {
       if (error) throw error;
 
       let wordsData = data || [];
+      if (favoriteIdSet) {
+        wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
+      }
       const settings = getLocalSettings();
 
       if (incorrectIds.length === 0) {
@@ -144,7 +161,11 @@ const Study = () => {
         if (cached) {
           setVocabularyName(cached.vocabulary.name);
           let wordsData = cached.words;
+          const favoriteIdSet = favoritesOnly
+            ? studyNotes.getFavoriteIdsForVocabularies([id])
+            : null;
           if (chapterId) wordsData = wordsData.filter(word => word.chapter_id === chapterId);
+          if (favoriteIdSet) wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
           if (incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
           if (isRandom && incorrectIds.length === 0) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
           setWords(wordsData);

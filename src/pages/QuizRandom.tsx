@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
 import { answersMatch } from "@/lib/answerMatching";
+import { studyNotes } from "@/lib/studyNotes";
 import {
   buildQuizScopeKey,
   clearActiveQuizSession,
@@ -28,6 +29,7 @@ interface Word {
   word: string;
   meaning: string;
   part_of_speech: string | null;
+  vocabulary_id?: string | null;
 }
 
 type QuestionType = "multiple" | "writing";
@@ -85,6 +87,7 @@ const QuizRandom = () => {
   const idsParam = searchParams.get("ids");
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const questionCountParam = searchParams.get("count");
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   const scopeKey = buildQuizScopeKey({
     quizType: "random",
@@ -92,7 +95,7 @@ const QuizRandom = () => {
     chapterId,
     isRetry,
     incorrectIds,
-    variant: `${choiceCount}:${questionCountParam || "all"}`,
+    variant: `${choiceCount}:${questionCountParam || "all"}${favoritesOnly ? ":fav" : ""}`,
   });
   const resumeUrl = `${location.pathname}${location.search}`;
 
@@ -111,7 +114,7 @@ const QuizRandom = () => {
     if (chapterId) params.append("chapter", chapterId);
     if (vocabIds.length > 1 || !id) {
       params.append("ids", vocabIds.join(","));
-      navigate(`/quiz/result?${params.toString()}`, { replace: true });
+      navigate(`/quiz/multi/result?${params.toString()}`, { replace: true });
     } else {
       navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
     }
@@ -236,6 +239,7 @@ const QuizRandom = () => {
           word: w.word,
           meaning: w.meaning,
           part_of_speech: w.part_of_speech ?? null,
+          vocabulary_id: w.vocabulary_id ?? null,
         }));
         const restoredPlan: QuestionPlan[] = saved.plan.map(p => ({
           word: {
@@ -243,6 +247,7 @@ const QuizRandom = () => {
             word: p.word.word,
             meaning: p.word.meaning,
             part_of_speech: p.word.part_of_speech ?? null,
+            vocabulary_id: p.word.vocabulary_id ?? null,
           },
           type: p.type,
           questionDirection: p.questionDirection,
@@ -252,6 +257,7 @@ const QuizRandom = () => {
           word: w.word,
           meaning: w.meaning,
           part_of_speech: w.part_of_speech ?? null,
+          vocabulary_id: w.vocabulary_id ?? null,
         }));
 
         if (saved.pendingCompletion) {
@@ -299,15 +305,20 @@ const QuizRandom = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      let wordsData = loadedWords.map(word => ({
+      let wordsData: Word[] = loadedWords.map(word => ({
         id: word.id,
         word: word.word,
         meaning: word.meaning,
         part_of_speech: word.part_of_speech,
+        vocabulary_id: word.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
       }));
       if (chapterId) {
         const chapterIds = new Set(loadedWords.filter(word => word.chapter_id === chapterId).map(word => word.id));
         wordsData = wordsData.filter(word => chapterIds.has(word.id));
+      }
+      if (favoritesOnly) {
+        const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
+        wordsData = wordsData.filter(word => favIds.has(word.id));
       }
       if (isRetry && incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
 

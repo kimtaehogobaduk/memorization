@@ -15,6 +15,7 @@ export interface QuizSessionWord {
   word: string;
   meaning: string;
   part_of_speech?: string | null;
+  vocabulary_id?: string | null;
 }
 
 export interface QuizSessionRandomPlanItem {
@@ -32,6 +33,9 @@ export interface QuizSessionMatchPair {
 export interface QuizSessionAIQuestion {
   id: string;
   wordId: string;
+  word?: string;
+  meaning?: string;
+  vocabularyId?: string | null;
   type: string;
   question: string;
   choices: string[];

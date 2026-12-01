@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords } from "@/utils/localVocabHelper";
 import { useQuizSound } from "@/hooks/useQuizSound";
 import { apiGradeSentence } from "@/services/api";
+import { studyNotes } from "@/lib/studyNotes";
 import {
   buildQuizScopeKey,
   clearActiveQuizSession,
@@ -21,7 +22,7 @@ import {
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
 
-interface Word { id: string; word: string; meaning: string; }
+interface Word { id: string; word: string; meaning: string; vocabulary_id?: string | null; }
 
 const QuizSentence = () => {
   const { id } = useParams<{ id: string }>();
@@ -54,6 +55,7 @@ const QuizSentence = () => {
   const idsParam = searchParams.get("ids");
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const questionCountParam = searchParams.get("count");
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   const scopeKey = buildQuizScopeKey({
     quizType: "sentence",
@@ -61,7 +63,7 @@ const QuizSentence = () => {
     chapterId,
     isRetry,
     incorrectIds,
-    variant: questionCountParam || "all",
+    variant: `${questionCountParam || "all"}${favoritesOnly ? ":fav" : ""}`,
   });
   const resumeUrl = `${location.pathname}${location.search}`;
 
@@ -159,11 +161,11 @@ const QuizSentence = () => {
           vocabularyName: saved.vocabularyName || "단어장",
           chapterName: saved.chapterName ?? null,
         };
-        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning }));
+        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null }));
         const restoredIdx = Math.min(Math.max(0, saved.currentIndex ?? 0), restoredWords.length - 1);
         elapsedSecondsRef.current = saved.elapsedSeconds || 0;
         setScore(saved.score || 0);
-        setIncorrectWords((saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
+        setIncorrectWords((saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null })));
         setSentence(saved.sentence || "");
         setResult(saved.sentenceResult ?? null);
         setCurrentIndex(restoredIdx);
@@ -180,16 +182,20 @@ const QuizSentence = () => {
       if (hasLocal) {
         for (const vid of vocabIds) {
           if (vid && isLocalVocab(vid)) {
-            wordsData.push(...loadLocalWords(vid).map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
+            wordsData.push(...loadLocalWords(vid).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: vid })));
           }
         }
       } else {
-        let q = supabase.from("words").select("id, word, meaning").in("vocabulary_id", vocabIds).order("order_index", { ascending: true }).order("created_at", { ascending: true }).limit(10000);
+        let q = supabase.from("words").select("id, word, meaning, vocabulary_id").in("vocabulary_id", vocabIds).order("order_index", { ascending: true }).order("created_at", { ascending: true }).limit(10000);
         if (chapterId) q = q.eq("chapter_id", chapterId);
         if (isRetry && incorrectIds.length > 0) q = q.in("id", incorrectIds);
         const { data, error } = await q;
         if (error) throw error;
         wordsData = data || [];
+      }
+      if (favoritesOnly) {
+        const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
+        wordsData = wordsData.filter(w => favIds.has(w.id));
       }
       if (isRetry && incorrectIds.length > 0) wordsData = wordsData.filter(w => incorrectIds.includes(w.id));
       if (isRandom && !isRetry) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
@@ -269,7 +275,7 @@ const QuizSentence = () => {
       if (chapterId) params.append("chapter", chapterId);
       if (vocabIds.length > 1 || !id) {
         params.append("ids", vocabIds.join(","));
-        navigate(`/quiz/result?${params.toString()}`, { replace: true });
+        navigate(`/quiz/multi/result?${params.toString()}`, { replace: true });
       } else {
         navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
       }

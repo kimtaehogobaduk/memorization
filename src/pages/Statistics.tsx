@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Star, BookOpen, Flame, RotateCcw, Volume2, Brain, Eye, EyeOff } from "lucide-react";
-import { studyNotes, FavoriteWord } from "@/lib/studyNotes";
+import { studyNotes, STUDY_FAVORITES_CHANGED_EVENT, FavoriteWord } from "@/lib/studyNotes";
 import { motion } from "framer-motion";
 
 const Statistics = () => {
@@ -15,7 +15,14 @@ const Statistics = () => {
   const [hideAll, setHideAll] = useState(false);
 
   useEffect(() => {
-    setFavorites(studyNotes.getFavorites());
+    const refresh = () => setFavorites(studyNotes.getFavorites());
+    refresh();
+    window.addEventListener(STUDY_FAVORITES_CHANGED_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(STUDY_FAVORITES_CHANGED_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
   }, []);
 
   const speak = (text: string) => {
@@ -113,11 +120,25 @@ const Statistics = () => {
                       ) : (
                         <p className="text-sm text-muted-foreground mt-1">{word.meaning}</p>
                       )}
-                      <Badge variant="secondary" className="mt-2">즐겨찾기</Badge>
+                      <div className="flex flex-wrap items-center gap-2 mt-2">
+                        <Badge variant="secondary">즐겨찾기</Badge>
+                        {word.vocabularyId && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate(`/vocabularies/${word.vocabularyId}?favorites=true`);
+                            }}
+                            className="text-xs text-primary hover:underline"
+                          >
+                            {word.vocabularyName ? `${word.vocabularyName}에서 보기` : "단어장 즐겨찾기 보기"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <Button variant="ghost" size="icon" onClick={(e) => {
                       e.stopPropagation();
-                      studyNotes.removeFavorite(word.id);
+                      studyNotes.removeFavorite(word.id, word.vocabularyId);
                       setFavorites(studyNotes.getFavorites());
                     }}>
                       <RotateCcw className="w-4 h-4" />

@@ -12,6 +12,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { apiGenerateAIQuiz } from "@/services/api";
 import { cn } from "@/lib/utils";
+import { studyNotes } from "@/lib/studyNotes";
 import {
   buildQuizScopeKey,
   clearActiveQuizSession,
@@ -23,6 +24,9 @@ import {
 interface AIQuestion {
   id: string;
   wordId: string;
+  word?: string;
+  meaning?: string;
+  vocabularyId?: string | null;
   type: string;
   question: string;
   choices: string[];
@@ -36,6 +40,7 @@ interface Word {
   meaning: string;
   part_of_speech: string | null;
   example: string | null;
+  vocabulary_id?: string | null;
 }
 
 const QuizAI = () => {
@@ -74,12 +79,13 @@ const QuizAI = () => {
   const idsParam = searchParams.get("ids");
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const isMultiVocab = vocabIds.length > 1 || !id;
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   const scopeKey = buildQuizScopeKey({
     quizType: "ai",
     vocabIds,
     chapterId,
-    variant: `${difficulty}:${customRequest}`,
+    variant: `${difficulty}:${customRequest}${favoritesOnly ? ":fav" : ""}`,
   });
   const resumeUrl = `${location.pathname}${location.search}`;
 
@@ -241,7 +247,7 @@ const QuizAI = () => {
         (() => {
           let query = supabase
             .from("words")
-            .select("id, word, meaning, part_of_speech, example")
+            .select("id, word, meaning, part_of_speech, example, vocabulary_id")
             .in("vocabulary_id", vocabIds)
             .limit(30);
           if (chapterId) query = query.eq("chapter_id", chapterId);
@@ -250,8 +256,13 @@ const QuizAI = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      const { data: words, error } = queryResult;
+      const { data: rawWords, error } = queryResult;
       if (error) throw error;
+      let words: Word[] = rawWords || [];
+      if (favoritesOnly) {
+        const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
+        words = words.filter((w) => favIds.has(w.id));
+      }
       if (!words || words.length === 0) {
         toast.error("퀴즈할 단어가 없습니다.");
         navigate(isMultiVocab ? "/vocabularies" : `/vocabularies/${id}`);
@@ -261,13 +272,26 @@ const QuizAI = () => {
       setLoadingMessage("AI가 문제를 생성하고 있어요... 🧠");
       const shuffled = [...words].sort(() => Math.random() - 0.5);
 
-      const fnData: any = await apiGenerateAIQuiz(shuffled, difficulty, customRequest);
+      const fnData = (await apiGenerateAIQuiz(shuffled, difficulty, customRequest)) as {
+        questions?: AIQuestion[];
+      };
 
       if (!fnData?.questions?.length) throw new Error("문제 생성 실패");
 
-      setQuestions(fnData.questions);
+      const wordMap = new Map(words.map((w) => [w.id, w]));
+      const enrichedQuestions: AIQuestion[] = fnData.questions.map((q) => {
+        const matched = wordMap.get(q.wordId);
+        return {
+          ...q,
+          word: q.word || matched?.word,
+          meaning: q.meaning || matched?.meaning,
+          vocabularyId: q.vocabularyId ?? matched?.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
+        };
+      });
+
+      setQuestions(enrichedQuestions);
       persistSnapshot({
-        questions: fnData.questions,
+        questions: enrichedQuestions,
         currentIndex: 0,
         score: 0,
         results: [],

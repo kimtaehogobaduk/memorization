@@ -5,9 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, XCircle, Printer, BookOpen } from "lucide-react";
+import { CheckCircle2, XCircle, Printer, BookOpen, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
+import { toast } from "sonner";
+import { studyNotes } from "@/lib/studyNotes";
 import junsuk30 from "@/assets/junsuk-30.png";
 import junsuk01 from "@/assets/junsuk-01.png";
 import junsuk27 from "@/assets/junsuk-27.png";
@@ -19,6 +21,9 @@ interface QuizResultItem {
   question: {
     id: string;
     wordId: string;
+    word?: string;
+    meaning?: string;
+    vocabularyId?: string | null;
     type: string;
     question: string;
     choices: string[];
@@ -36,6 +41,7 @@ const QuizAIResult = () => {
   const [results, setResults] = useState<QuizResultItem[]>([]);
   const [showExplanations, setShowExplanations] = useState(false);
   const [printWithExplanations, setPrintWithExplanations] = useState(false);
+  const [favoritesSaved, setFavoritesSaved] = useState(false);
 
   const score = parseInt(searchParams.get("score") || "0");
   const total = parseInt(searchParams.get("total") || "0");
@@ -295,6 +301,59 @@ const QuizAIResult = () => {
             결과 프린트하기
           </Button>
         </Card>
+
+        {/* Save Incorrect to Favorites */}
+        {(() => {
+          const incorrectItems = results.filter(
+            (r) => !r.isCorrect && (r.question.wordId || r.question.word),
+          );
+          if (incorrectItems.length === 0) return null;
+          const handleSaveWrongFavorites = () => {
+            const fallbackVocabId = id || (idsParam && !idsParam.includes(",") ? idsParam : null);
+            const { addedCount, totalSaved } = studyNotes.addFavorites(
+              incorrectItems.map((r) => ({
+                id: r.question.wordId || r.question.id,
+                word: r.question.word || r.question.question,
+                meaning:
+                  r.question.meaning ||
+                  r.question.choices[r.question.correctIndex] ||
+                  "",
+                vocabularyId: r.question.vocabularyId ?? fallbackVocabId,
+              })),
+            );
+            setFavoritesSaved(true);
+            if (addedCount > 0) {
+              toast.success(`틀린 단어 ${addedCount}개를 즐겨찾기에 저장했습니다!`);
+            } else if (totalSaved > 0) {
+              toast.info("이미 모두 즐겨찾기에 저장되어 있습니다.");
+            }
+          };
+          return (
+            <div className="space-y-2">
+              <Button
+                onClick={handleSaveWrongFavorites}
+                variant={favoritesSaved ? "outline" : "secondary"}
+                className="w-full"
+                size="lg"
+              >
+                <Star className={`w-4 h-4 mr-2 ${favoritesSaved ? "fill-yellow-500 text-yellow-500" : ""}`} />
+                {favoritesSaved
+                  ? `즐겨찾기 저장 완료 (${incorrectItems.length}개)`
+                  : `틀린단어 즐겨찾기 저장 (${incorrectItems.length}개)`}
+              </Button>
+              {favoritesSaved && id && (
+                <Button
+                  onClick={() => navigate(`/vocabularies/${id}?favorites=true`)}
+                  variant="ghost"
+                  className="w-full"
+                  size="sm"
+                >
+                  저장된 즐겨찾기 단어 보러가기
+                </Button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Actions */}
         <div className="grid grid-cols-2 gap-3 pt-2">

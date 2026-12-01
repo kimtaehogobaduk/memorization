@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
+import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal, Star } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -21,6 +21,7 @@ import { exportQuizTestPaper } from "@/lib/quizTestPaper";
 import { QUIZ_ENCOURAGEMENT_MESSAGES, pickInitialMessageIndex } from "@/lib/studyMessages";
 import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import { clearActiveQuizSessionsForVocabAndType } from "@/lib/quizSessionStorage";
+import { studyNotes } from "@/lib/studyNotes";
 import {
   areQuizDefaultsEqual,
   clearUserQuizPrefsForVocab,
@@ -66,6 +67,7 @@ const Quiz = () => {
   );
 
   const chapterId = searchParams.get("chapter");
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -109,7 +111,7 @@ const Quiz = () => {
     if (id && !authLoading) {
       initializeQuizPage();
     }
-  }, [id, chapterId, authLoading]);
+  }, [id, chapterId, favoritesOnly, authLoading]);
 
   const fetchUserAnswerDelay = async (): Promise<number> => {
     if (!user) {
@@ -141,7 +143,10 @@ const Quiz = () => {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
         const words = loadLocalWords(id!);
-        setWordCount(words.length);
+        const count = favoritesOnly
+          ? words.filter((w) => studyNotes.isFavorite(w.id, id)).length
+          : words.length;
+        setWordCount(count);
         setIsSharedVocab(false);
         setIsOwner(false);
         setCreatorDefaults(null);
@@ -158,7 +163,11 @@ const Quiz = () => {
           if (chapter) setChapterName(chapter.name);
         }
         const words = await getOfflineWords(user.id, [id]);
-        const count = chapterId ? words.filter(word => word.chapter_id === chapterId).length : words.length;
+        const favIds = favoritesOnly ? studyNotes.getFavoriteIdsForVocabularies([id]) : null;
+        const count = words.filter(word =>
+          (!chapterId || word.chapter_id === chapterId) &&
+          (!favIds || favIds.has(word.id))
+        ).length;
         setWordCount(count);
         const shared = Boolean(cached.vocabulary.is_public);
         setIsSharedVocab(shared);
@@ -204,17 +213,30 @@ const Quiz = () => {
         }
       }
 
-      const query = supabase
-        .from("words")
-        .select("id", { count: "exact", head: true })
-        .eq("vocabulary_id", id);
+      let totalWords = 0;
+      if (favoritesOnly && id) {
+        const favIds = Array.from(studyNotes.getFavoriteIdsForVocabularies([id]));
+        if (favIds.length > 0) {
+          const { count } = await supabase
+            .from("words")
+            .select("id", { count: "exact", head: true })
+            .eq("vocabulary_id", id)
+            .in("id", favIds);
+          totalWords = count || favIds.length;
+        }
+      } else {
+        const query = supabase
+          .from("words")
+          .select("id", { count: "exact", head: true })
+          .eq("vocabulary_id", id);
 
-      if (chapterId) {
-        query.eq("chapter_id", chapterId);
+        if (chapterId) {
+          query.eq("chapter_id", chapterId);
+        }
+
+        const { count } = await query;
+        totalWords = count || 0;
       }
-
-      const { count } = await query;
-      const totalWords = count || 0;
       setWordCount(totalWords);
 
       let shared = Boolean(vocab?.is_public);
@@ -330,6 +352,10 @@ const Quiz = () => {
 
     if (chapterId) {
       params.append("chapter", chapterId);
+    }
+
+    if (favoritesOnly) {
+      params.append("favoritesOnly", "true");
     }
 
     if (questionCount !== "" && questionCount < wordCount) {
@@ -448,10 +474,28 @@ const Quiz = () => {
               {vocabularyName}
             </CardTitle>
             <CardDescription>
-              {chapterName || "전체"} • {wordCount}개 단어
+              {favoritesOnly ? "즐겨찾기 단어만" : chapterName || "전체"} • {wordCount}개 단어
             </CardDescription>
           </CardHeader>
         </Card>
+
+        {favoritesOnly && (
+          <Card className="border-yellow-500/40 bg-yellow-500/5">
+            <CardContent className="p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Star className="w-4 h-4 fill-yellow-500 text-yellow-500 shrink-0" />
+                <span>이 단어장에서 즐겨찾기한 단어({wordCount}개)만 퀴즈로 출제됩니다.</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate(`/quiz/${id}${chapterId ? `?chapter=${chapterId}` : ""}`, { replace: true })}
+              >
+                전체 단어로 변경
+              </Button>
+            </CardContent>
+          </Card>
+        )}
 
         <ResumeQuizBanner userId={user?.id} vocabId={id} chapterId={chapterId} />
 

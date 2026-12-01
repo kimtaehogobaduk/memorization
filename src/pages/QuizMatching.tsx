@@ -17,11 +17,13 @@ import {
   resolveVocabDisplayInfo,
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
+import { studyNotes } from "@/lib/studyNotes";
 
 interface Word {
   id: string;
   word: string;
   meaning: string;
+  vocabulary_id?: string | null;
 }
 
 interface MatchPair {
@@ -79,6 +81,7 @@ const QuizMatching = () => {
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
   const idsParam = searchParams.get("ids");
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   const scopeKey = buildQuizScopeKey({
     quizType: "matching",
@@ -86,7 +89,7 @@ const QuizMatching = () => {
     chapterId,
     isRetry,
     incorrectIds,
-    variant: dynamicMode ? "dynamic" : "static",
+    variant: `${dynamicMode ? "dynamic" : "static"}${favoritesOnly ? ":fav" : ""}`,
   });
   const resumeUrl = `${location.pathname}${location.search}`;
 
@@ -234,8 +237,8 @@ const QuizMatching = () => {
           vocabularyName: saved.vocabularyName || "단어장",
           chapterName: saved.chapterName ?? null,
         };
-        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning }));
-        const restoredIncorrect: Word[] = (saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning }));
+        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null }));
+        const restoredIncorrect: Word[] = (saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null }));
         const restoredElapsed = saved.elapsedSeconds || 0;
 
         if (saved.pendingCompletion) {
@@ -251,8 +254,8 @@ const QuizMatching = () => {
 
         if (dynamicMode && saved.dynLeft && saved.dynRight) {
           skipNextDynamicInitRef.current = true;
-          setDynLeft(saved.dynLeft.map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
-          setDynRight(saved.dynRight.map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
+          setDynLeft(saved.dynLeft.map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null })));
+          setDynRight(saved.dynRight.map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null })));
           setDynUsedIds(new Set(saved.dynUsedIds || []));
           setDynFinished(Boolean(saved.dynFinished));
           setAllWords(restoredWords);
@@ -264,12 +267,12 @@ const QuizMatching = () => {
           const restoredPage = saved.currentPage || 0;
           const restoredLeft: MatchPair[] = saved.leftPairs.map(p => ({
             id: p.id,
-            word: { id: p.word.id, word: p.word.word, meaning: p.word.meaning },
+            word: { id: p.word.id, word: p.word.word, meaning: p.word.meaning, vocabulary_id: p.word.vocabulary_id ?? null },
             matched: p.matched,
           }));
           const restoredRight: MatchPair[] = saved.rightPairs.map(p => ({
             id: p.id,
-            word: { id: p.word.id, word: p.word.word, meaning: p.word.meaning },
+            word: { id: p.word.id, word: p.word.word, meaning: p.word.meaning, vocabulary_id: p.word.vocabulary_id ?? null },
             matched: p.matched,
           }));
 
@@ -299,10 +302,19 @@ const QuizMatching = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      let wordsData = loadedWords.map(word => ({ id: word.id, word: word.word, meaning: word.meaning }));
+      let wordsData: Word[] = loadedWords.map(word => ({
+        id: word.id,
+        word: word.word,
+        meaning: word.meaning,
+        vocabulary_id: word.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
+      }));
       if (chapterId) {
         const chapterIds = new Set(loadedWords.filter(word => word.chapter_id === chapterId).map(word => word.id));
         wordsData = wordsData.filter(word => chapterIds.has(word.id));
+      }
+      if (favoritesOnly) {
+        const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
+        wordsData = wordsData.filter(word => favIds.has(word.id));
       }
       if (isRetry && incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
       if (isRandom && !isRetry) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
@@ -617,7 +629,7 @@ const QuizMatching = () => {
     if (chapterId) params.append("chapter", chapterId);
     if (vocabIds.length > 1 || !id) {
       params.append("ids", vocabIds.join(","));
-      navigate(`/quiz/result?${params.toString()}`, { replace: true });
+      navigate(`/quiz/multi/result?${params.toString()}`, { replace: true });
     } else {
       navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
     }

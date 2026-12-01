@@ -100,6 +100,7 @@ const App = () => {
                   <Route path="/quiz/multi/ai-result" element={onlineOnly(<QuizAIResult />)} />
                   <Route path="/quiz/multi/sentence" element={onlineOnly(<QuizSentence />)} />
                   <Route path="/quiz/multi/result" element={<QuizResult />} />
+                  <Route path="/quiz/result" element={<QuizResult />} />
                   <Route path="/quiz/:id" element={<Quiz />} />
                   <Route path="/quiz/:id/multiple" element={<QuizMultipleChoice />} />
                   <Route path="/quiz/:id/writing" element={<QuizWriting />} />

@@ -15,6 +15,7 @@ import { apiValidateMeaning } from "@/services/api";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
 import { normalizeAnswer as normalizeText, answersMatch } from "@/lib/answerMatching";
+import { studyNotes } from "@/lib/studyNotes";
 import {
   buildQuizScopeKey,
   clearActiveQuizSession,
@@ -27,6 +28,7 @@ interface Word {
   id: string;
   word: string;
   meaning: string;
+  vocabulary_id?: string | null;
 }
 
 const QuizWriting = () => {
@@ -65,6 +67,7 @@ const QuizWriting = () => {
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
   const questionType = searchParams.get("type") || "meaning-to-word";
   const questionCountParam = searchParams.get("count");
+  const favoritesOnly = searchParams.get("favoritesOnly") === "true";
 
   const scopeKey = buildQuizScopeKey({
     quizType: "writing",
@@ -72,7 +75,7 @@ const QuizWriting = () => {
     chapterId,
     isRetry,
     incorrectIds,
-    variant: `${questionType}:${questionCountParam || "all"}`,
+    variant: `${questionType}:${questionCountParam || "all"}${favoritesOnly ? ":fav" : ""}`,
   });
   const resumeUrl = `${location.pathname}${location.search}`;
 
@@ -93,7 +96,7 @@ const QuizWriting = () => {
     }
     if (vocabIds.length > 1 || !id) {
       params.append("ids", vocabIds.join(","));
-      navigate(`/quiz/result?${params.toString()}`, { replace: true });
+      navigate(`/quiz/multi/result?${params.toString()}`, { replace: true });
     } else {
       navigate(`/quiz/${id}/result?${params.toString()}`, { replace: true });
     }
@@ -250,17 +253,17 @@ const QuizWriting = () => {
         if (saved.pendingCompletion) {
           navigateToResult(
             saved.score || 0,
-            (saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning })),
+            (saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null })),
             saved.words.length,
             saved.elapsedSeconds || 0,
           );
           return;
         }
-        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning }));
+        const restoredWords: Word[] = saved.words.map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null }));
         const restoredIdx = Math.min(Math.max(0, saved.currentIndex ?? 0), restoredWords.length - 1);
         elapsedSecondsRef.current = saved.elapsedSeconds || 0;
         setScore(saved.score || 0);
-        setIncorrectWords((saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning })));
+        setIncorrectWords((saved.incorrectWords || []).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: w.vocabulary_id ?? null })));
         setUserAnswer(saved.userAnswer || "");
         setCurrentIndex(restoredIdx);
         setWords(restoredWords);
@@ -274,11 +277,20 @@ const QuizWriting = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      let wordsData = loadedWords.map(word => ({ id: word.id, word: word.word, meaning: word.meaning }));
+      let wordsData: Word[] = loadedWords.map(word => ({
+        id: word.id,
+        word: word.word,
+        meaning: word.meaning,
+        vocabulary_id: word.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
+      }));
 
       if (chapterId) {
         const chapterIds = new Set(loadedWords.filter(word => word.chapter_id === chapterId).map(word => word.id));
         wordsData = wordsData.filter(word => chapterIds.has(word.id));
+      }
+      if (favoritesOnly) {
+        const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
+        wordsData = wordsData.filter(word => favIds.has(word.id));
       }
       if (isRetry && incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
 
