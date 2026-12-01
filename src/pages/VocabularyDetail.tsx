@@ -194,9 +194,10 @@ const VocabularyDetail = () => {
             }
           }
           if (defaultChapter) {
-            await Promise.all(orphanWords.map(w =>
-              supabase.from("words").update({ chapter_id: defaultChapter!.id } as any).eq("id", w.id)
-            ));
+            const orphanIds = orphanWords.map(w => w.id);
+            for (let i = 0; i < orphanIds.length; i += 200) {
+              await supabase.from("words").update({ chapter_id: defaultChapter!.id } as any).in("id", orphanIds.slice(i, i + 200));
+            }
             loadedWords = loadedWords.map(w => w.chapter_id ? w : { ...w, chapter_id: defaultChapter!.id });
           }
         }

@@ -99,7 +99,7 @@ const QuizMultiVocab = () => {
       }
       const { data: vocabs } = await supabase.from("vocabularies").select("name").in("id", vocabIds);
       if (vocabs) setVocabularyNames(vocabs.map(v => v.name));
-      const { count } = await supabase.from("words").select("id", { count: "exact" }).in("vocabulary_id", vocabIds);
+      const { count } = await supabase.from("words").select("id", { count: "exact", head: true }).in("vocabulary_id", vocabIds);
       setWordCount(count || 0);
     } catch (error) {
       console.error("Error loading quiz data:", error);

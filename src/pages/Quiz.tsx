@@ -118,7 +118,7 @@ const Quiz = () => {
 
       const query = supabase
         .from("words")
-        .select("id", { count: "exact" })
+        .select("id", { count: "exact", head: true })
         .eq("vocabulary_id", id);
 
       if (chapterId) {

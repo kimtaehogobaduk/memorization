@@ -120,7 +120,7 @@ const Vocabularies = () => {
             shelf.bookshelf_vocabularies.map(async (bv: any) => {
               const { count } = await supabase
                 .from("words")
-                .select("id", { count: "exact" })
+                .select("id", { count: "exact", head: true })
                 .eq("vocabulary_id", bv.vocabularies.id);
               
               return {

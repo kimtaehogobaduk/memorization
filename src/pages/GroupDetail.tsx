@@ -125,7 +125,7 @@ const GroupDetail = () => {
         if (vocabData) {
           const { count } = await supabase
             .from("words")
-            .select("id", { count: "exact" })
+            .select("id", { count: "exact", head: true })
             .eq("vocabulary_id", vocabData.id);
 
           setVocabulary({
