@@ -221,11 +221,27 @@ const VocabularyDetail = () => {
     }
   };
 
-  const openShareSettingsDialog = () => {
-    setDraftLinkEnabled(Boolean(linkShareStatus?.enabled));
-    setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
-    setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
-    setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
+  const openShareSettingsDialog = async () => {
+    try {
+      if (id && !isLocalVocab(id)) {
+        const freshStatus = await getShareLinkStatus(id);
+        setLinkShareStatus(freshStatus);
+        setDraftLinkEnabled(Boolean(freshStatus.enabled || freshStatus.token));
+        setDraftAccessScope(freshStatus.accessScope || "anyone");
+        setDraftInvitedEmails(freshStatus.invitedEmails || []);
+        setDraftSharePermission(freshStatus.sharePermission || sharePermission || "standard");
+      } else {
+        setDraftLinkEnabled(Boolean(linkShareStatus?.enabled || linkShareStatus?.token));
+        setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
+        setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
+        setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
+      }
+    } catch {
+      setDraftLinkEnabled(Boolean(linkShareStatus?.enabled || linkShareStatus?.token));
+      setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
+      setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
+      setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
+    }
     setShareDialogOpen(true);
   };
 
@@ -1015,7 +1031,9 @@ const VocabularyDetail = () => {
                 <div className="flex items-center gap-2">
                   <Eye className="w-4 h-4 text-primary" />
                   <span className="font-semibold text-sm">공유 단어장 조회수</span>
-                  <span className="text-base font-bold text-primary">{viewStats?.viewCount ?? 0}회</span>
+                  <span className="text-base font-bold text-primary">
+                    {typeof viewStats?.viewCount === "number" ? viewStats.viewCount : 0}회
+                  </span>
                 </div>
                 <span className="text-xs text-muted-foreground">
                   같은 계정·기기 기준 1회 집계 (본인 제외)
