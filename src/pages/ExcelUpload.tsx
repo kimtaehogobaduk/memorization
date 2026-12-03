@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Upload, Download, BookOpen, Brain, FileQuestion, Sparkles } from "lucide-react";
+import { Upload, Download, BookOpen, Brain, FileQuestion, Sparkles, HelpCircle } from "lucide-react";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { mutateVocabularyData } from "@/services/offlineVocabularyService";
@@ -55,8 +55,8 @@ const ExcelUpload = () => {
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "단어장");
-    XLSX.writeFile(wb, "고급_단어장_템플릿.xlsx");
-    toast.success("업그레이드된 Excel 템플릿이 다운로드되었습니다!");
+    XLSX.writeFile(wb, "단어장_템플릿.xlsx");
+    toast.success("단어장 Excel 템플릿이 다운로드되었습니다!");
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -343,7 +343,7 @@ const ExcelUpload = () => {
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-primary" />
-              업그레이드된 Excel 템플릿 다운로드
+              단어장 Excel 템플릿 다운로드
             </CardTitle>
             <CardDescription>
               챕터 자동 상속(빈칸 시 위 챕터 유지), 예문, 발음, 유의어, 반의어, 파생어까지 완벽 지원하는 템플릿을 다운로드하세요.
@@ -352,8 +352,49 @@ const ExcelUpload = () => {
           <CardContent>
             <Button onClick={downloadTemplate} variant="outline" className="w-full">
               <Download className="w-4 h-4 mr-2" />
-              고급 Excel 템플릿 다운로드 (.xlsx)
+              단어장 Excel 템플릿 다운로드 (.xlsx)
             </Button>
+          </CardContent>
+        </Card>
+
+        {/* Detailed Excel Writing Guide Card */}
+        <Card className="border-primary/30 bg-primary/5">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <HelpCircle className="w-5 h-5 text-primary" />
+              Excel 파일 작성 가이드 (필수 및 선택 항목 안내)
+            </CardTitle>
+            <CardDescription>
+              아래 안내에 따라 엑셀 표를 작성하시면 오류 없이 완벽하게 단어장이 생성됩니다.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2 rounded-lg bg-background p-4 border border-border">
+                <h4 className="font-semibold text-primary">필수 항목 (반드시 입력)</h4>
+                <ul className="space-y-1.5 text-muted-foreground text-xs">
+                  <li>• <strong className="text-foreground">단어 (2번째 열)</strong>: 암기할 단어 또는 질문</li>
+                  <li>• <strong className="text-foreground">뜻 (3번째 열)</strong>: 단어의 뜻 또는 정답</li>
+                </ul>
+              </div>
+
+              <div className="space-y-2 rounded-lg bg-background p-4 border border-border">
+                <h4 className="font-semibold text-primary">선택 항목 (자유롭게 입력)</h4>
+                <ul className="space-y-1.5 text-muted-foreground text-xs">
+                  <li>• <strong className="text-foreground">챕터 (1번째 열)</strong>: 단원이 바뀔 때만 입력 (아래 빈칸은 위 챕터로 자동 상속됨)</li>
+                  <li>• <strong className="text-foreground">예문, 발음, 유의어, 반의어, 품사, 메모</strong>: 추가 학습용 텍스트</li>
+                  <li>• <strong className="text-foreground">파생어</strong>: 형식 예시 <code>돕다:help, 도움이되는:helpful</code></li>
+                  <li>• <strong className="text-foreground">빈도 / 난이도</strong>: 1부터 5 사이의 숫자</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="rounded-lg bg-background p-4 border border-border space-y-2">
+              <h4 className="font-semibold text-primary">챕터 자동 상속 규칙 예시</h4>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                1번 행(첫 단어)에 챕터를 <strong>"Chapter 1"</strong>로 적고, 2번~10번 단어의 챕터 칸을 <strong>비워두면(빈칸)</strong> 단어 1~10은 모두 <strong>"Chapter 1"</strong>에 속하게 됩니다. 11번 단어에 <strong>"Chapter 2"</strong>라고 적으면 이후 비어있는 단어들은 다시 "Chapter 2"로 묶입니다.
+              </p>
+            </div>
           </CardContent>
         </Card>
 
