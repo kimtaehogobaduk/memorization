@@ -128,7 +128,7 @@ const EditVocabulary = () => {
   const [bulkResults, setBulkResults] = useState<Array<{ word: string; status: "pending" | "loading" | "done" | "error"; error?: string }>>([]);
   const isLocal = isLocalVocab(id);
 
-  useEffect(() => { if (id) { if (isLocal) loadLocalVocab(); else if (user) loadVocabulary(); } }, [id, user]);
+  useEffect(() => { if (id) { if (isLocal) loadLocalVocab(); else if (user?.id) loadVocabulary(); } }, [id, user?.id]);
 
   const loadLocalVocab = () => {
     const vocab = loadLocalVocabulary(id!);
@@ -447,11 +447,14 @@ const EditVocabulary = () => {
               await upsertShareLink(id, false, { accessScope, invitedEmails, sharePermission });
             }
           } else {
-            await upsertShareLink(id, linkShareEnabled, {
+            const updatedLink = await upsertShareLink(id, linkShareEnabled, {
               accessScope,
               invitedEmails,
               sharePermission,
             });
+            if (linkShareEnabled && !updatedLink.enabled) {
+              throw new Error("비공개 링크 공유를 켜는 중 서버 반영에 실패했습니다.");
+            }
           }
         }
         toast.success(result.offline ? "기기에 저장했어요. 인터넷 연결 시 자동 동기화됩니다." : "단어장이 수정되었습니다!");

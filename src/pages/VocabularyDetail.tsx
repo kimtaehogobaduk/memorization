@@ -119,6 +119,7 @@ const VocabularyDetail = () => {
   const [savingShareSettings, setSavingShareSettings] = useState(false);
   const [regeneratingLink, setRegeneratingLink] = useState(false);
   const [viewStats, setViewStats] = useState<VocabViewStats | null>(null);
+  const shareDraftDirtyRef = useRef(false);
   const wordRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -221,28 +222,29 @@ const VocabularyDetail = () => {
     }
   };
 
-  const openShareSettingsDialog = async () => {
-    try {
-      if (id && !isLocalVocab(id)) {
-        const freshStatus = await getShareLinkStatus(id);
-        setLinkShareStatus(freshStatus);
-        setDraftLinkEnabled(Boolean(freshStatus.enabled || freshStatus.token));
-        setDraftAccessScope(freshStatus.accessScope || "anyone");
-        setDraftInvitedEmails(freshStatus.invitedEmails || []);
-        setDraftSharePermission(freshStatus.sharePermission || sharePermission || "standard");
-      } else {
-        setDraftLinkEnabled(Boolean(linkShareStatus?.enabled || linkShareStatus?.token));
-        setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
-        setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
-        setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
-      }
-    } catch {
-      setDraftLinkEnabled(Boolean(linkShareStatus?.enabled || linkShareStatus?.token));
-      setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
-      setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
-      setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
-    }
+  const openShareSettingsDialog = () => {
+    shareDraftDirtyRef.current = false;
+    setDraftLinkEnabled(Boolean(linkShareStatus?.enabled || linkShareStatus?.token));
+    setDraftAccessScope(linkShareStatus?.accessScope || "anyone");
+    setDraftInvitedEmails(linkShareStatus?.invitedEmails || []);
+    setDraftSharePermission(linkShareStatus?.sharePermission || sharePermission || "standard");
     setShareDialogOpen(true);
+
+    if (id && !isLocalVocab(id)) {
+      getShareLinkStatus(id)
+        .then((freshStatus) => {
+          setLinkShareStatus(freshStatus);
+          if (!shareDraftDirtyRef.current) {
+            setDraftLinkEnabled(Boolean(freshStatus.enabled || freshStatus.token));
+            setDraftAccessScope(freshStatus.accessScope || "anyone");
+            setDraftInvitedEmails(freshStatus.invitedEmails || []);
+            setDraftSharePermission(freshStatus.sharePermission || sharePermission || "standard");
+          }
+        })
+        .catch(() => {
+          // Keep current state if background refresh fails
+        });
+    }
   };
 
   const handleSaveShareSettings = async () => {
@@ -266,11 +268,15 @@ const VocabularyDetail = () => {
         );
         toast.success("공개 단어장 허용 단계를 저장했습니다.");
       } else {
-        const next = await upsertShareLink(id, draftLinkEnabled, {
+        const requestedEnabled = Boolean(draftLinkEnabled);
+        const next = await upsertShareLink(id, requestedEnabled, {
           accessScope: draftAccessScope,
           invitedEmails: draftInvitedEmails,
           sharePermission: draftSharePermission,
         });
+        if (requestedEnabled && !next.enabled) {
+          throw new Error("비공개 링크 공유를 켜는 중 서버 반영에 실패했습니다. 다시 시도해 주세요.");
+        }
         setLinkShareStatus(next);
         setSharePermission(next.sharePermission);
         toast.success(
@@ -280,8 +286,8 @@ const VocabularyDetail = () => {
         );
       }
       setShareDialogOpen(false);
-    } catch {
-      toast.error("공유 설정 저장에 실패했습니다.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "공유 설정 저장에 실패했습니다.");
     } finally {
       setSavingShareSettings(false);
     }
@@ -1280,14 +1286,26 @@ const VocabularyDetail = () => {
           <ShareSettingsCard
             isPublic={Boolean(vocabulary.is_public)}
             linkShareEnabled={draftLinkEnabled}
-            onLinkShareEnabledChange={setDraftLinkEnabled}
+            onLinkShareEnabledChange={(checked) => {
+              shareDraftDirtyRef.current = true;
+              setDraftLinkEnabled(checked);
+            }}
             shareLinkToken={linkShareStatus?.token || null}
             accessScope={draftAccessScope}
-            onAccessScopeChange={setDraftAccessScope}
+            onAccessScopeChange={(scope) => {
+              shareDraftDirtyRef.current = true;
+              setDraftAccessScope(scope);
+            }}
             invitedEmails={draftInvitedEmails}
-            onInvitedEmailsChange={setDraftInvitedEmails}
+            onInvitedEmailsChange={(emails) => {
+              shareDraftDirtyRef.current = true;
+              setDraftInvitedEmails(emails);
+            }}
             sharePermission={draftSharePermission}
-            onSharePermissionChange={setDraftSharePermission}
+            onSharePermissionChange={(perm) => {
+              shareDraftDirtyRef.current = true;
+              setDraftSharePermission(perm);
+            }}
             onRegenerateLink={handleRegenerateShareToken}
             regenerating={regeneratingLink}
           />

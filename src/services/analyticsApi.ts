@@ -113,9 +113,27 @@ async function getAuthHeaders(includeJson = true): Promise<Record<string, string
 }
 
 async function parseJsonResponse<T>(res: Response): Promise<T> {
-  const payload = await res.json().catch(() => ({}));
+  const rawText = await res.text();
+  let payload: unknown = null;
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      if (!res.ok) {
+        throw new Error(`Request failed (${res.status})`);
+      }
+      throw new Error("서버에서 올바르지 않은 응답을 받았습니다. 페이지를 새로고침 후 다시 시도해 주세요.");
+    }
+  }
   if (!res.ok) {
-    throw new Error((payload as { error?: string })?.error || `Request failed (${res.status})`);
+    const errMsg =
+      payload && typeof payload === "object" && "error" in payload && typeof (payload as { error?: unknown }).error === "string"
+        ? (payload as { error: string }).error
+        : `Request failed (${res.status})`;
+    throw new Error(errMsg);
+  }
+  if (!payload || typeof payload !== "object") {
+    throw new Error("서버 응답 데이터가 비어 있습니다.");
   }
   return payload as T;
 }
@@ -250,14 +268,24 @@ export async function recordSharedVocabView(
 
 export async function getVocabViewStats(vocabId: string): Promise<VocabViewStats> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`/api/analytics/vocab-views/${encodeURIComponent(vocabId)}`, { headers });
+  const res = await fetch(`/api/analytics/vocab-views/${encodeURIComponent(vocabId)}`, {
+    headers,
+    cache: "no-store",
+  });
   return parseJsonResponse<VocabViewStats>(res);
 }
 
 export async function getShareLinkStatus(vocabId: string): Promise<ShareLinkStatus> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`/api/share-links/status/${encodeURIComponent(vocabId)}`, { headers });
-  return parseJsonResponse<ShareLinkStatus>(res);
+  const res = await fetch(`/api/share-links/status/${encodeURIComponent(vocabId)}`, {
+    headers,
+    cache: "no-store",
+  });
+  const data = await parseJsonResponse<ShareLinkStatus>(res);
+  if (typeof data.enabled !== "boolean") {
+    throw new Error("공유 링크 상태 응답이 올바르지 않습니다.");
+  }
+  return data;
 }
 
 export interface UpsertShareLinkOptions {
@@ -277,16 +305,21 @@ export async function upsertShareLink(
   const res = await fetch("/api/share-links", {
     method: "POST",
     headers,
+    cache: "no-store",
     body: JSON.stringify({
       vocabId,
-      enabled,
+      enabled: Boolean(enabled),
       regenerate: Boolean(opts.regenerate),
       accessScope: opts.accessScope,
       invitedEmails: opts.invitedEmails,
       sharePermission: opts.sharePermission,
     }),
   });
-  return parseJsonResponse<ShareLinkStatus>(res);
+  const data = await parseJsonResponse<ShareLinkStatus>(res);
+  if (typeof data.enabled !== "boolean") {
+    throw new Error("공유 설정 저장 응답이 올바르지 않습니다.");
+  }
+  return data;
 }
 
 export async function getSharePolicy(
@@ -295,7 +328,10 @@ export async function getSharePolicy(
 ): Promise<SharePolicyInfo> {
   const headers = await getAuthHeaders(false);
   const tokenQuery = shareToken ? `?token=${encodeURIComponent(shareToken)}` : "";
-  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}${tokenQuery}`, { headers });
+  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}${tokenQuery}`, {
+    headers,
+    cache: "no-store",
+  });
   return parseJsonResponse<SharePolicyInfo>(res);
 }
 

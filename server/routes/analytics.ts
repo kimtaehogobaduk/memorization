@@ -222,6 +222,7 @@ export async function handleGetShareLinkStatus(req: Request, res: Response) {
       return res.status(403).json({ error: "Forbidden" });
     }
 
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.json({
       enabled: Boolean(existing?.enabled),
       token: existing?.enabled ? existing.token : null,
@@ -242,7 +243,11 @@ export async function handleUpsertShareLink(req: Request, res: Response) {
     if (!actor.user) return res.status(401).json({ error: "Unauthorized" });
 
     const vocabId = String(req.body?.vocabId || "").trim();
-    const enabled = Boolean(req.body?.enabled);
+    const rawEnabled = req.body?.enabled;
+    if (typeof rawEnabled !== "boolean") {
+      return res.status(400).json({ error: "enabled boolean is required" });
+    }
+    const enabled = rawEnabled;
     const regenerate = Boolean(req.body?.regenerate);
     const hasAccessScope = req.body?.accessScope !== undefined;
     const hasInvitedEmails = req.body?.invitedEmails !== undefined;
@@ -863,6 +868,7 @@ export async function handleGetVocabViews(req: Request, res: Response) {
         })
       : [];
 
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     res.json({
       viewCount,
       showVisitorDetails,
