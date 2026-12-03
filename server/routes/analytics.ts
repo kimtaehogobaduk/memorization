@@ -720,10 +720,7 @@ export async function handleRecordVocabView(req: Request, res: Response) {
 
     const actor = await resolveRequestActor(req);
     const preRead = await readAnalyticsStore();
-    const linkRecord = preRead.shareLinks[vocabId];
-    const validLinkToken = Boolean(linkRecord?.enabled && shareToken && linkRecord.token === shareToken);
-
-    let isShared = validLinkToken;
+    const isLinkEnabled = Boolean(linkRecord?.enabled);
     let ownerId: string | null = linkRecord?.ownerId || null;
 
     const { data: vocab } = await actor.supabase
@@ -734,16 +731,14 @@ export async function handleRecordVocabView(req: Request, res: Response) {
 
     if (vocab) {
       ownerId = vocab.user_id;
-      if (vocab.is_public) {
-        isShared = true;
-      }
     }
 
+    const isShared = Boolean(vocab?.is_public || isLinkEnabled);
     if (!isShared) {
       return res.json({ counted: false, reason: "not_shared" });
     }
 
-    if (!vocab?.is_public && validLinkToken && linkRecord) {
+    if (!vocab?.is_public && isLinkEnabled && linkRecord) {
       const accessCheck = checkInvitedLinkAccess(linkRecord, actor);
       if (!accessCheck.allowed) {
         return res.status(accessCheck.status).json({
