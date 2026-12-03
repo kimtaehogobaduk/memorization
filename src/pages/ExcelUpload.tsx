@@ -6,74 +6,173 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Upload, Download } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Upload, Download, BookOpen, Brain, FileQuestion, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { mutateVocabularyData } from "@/services/offlineVocabularyService";
+import { localStorageService } from "@/services/localStorageService";
+
+type VocabType = "word" | "quiz" | "blank";
+
+interface ParsedWordInput {
+  chapterName: string;
+  word: string;
+  meaning: string;
+  example: string | null;
+  pronunciation: string | null;
+  synonyms: string | null;
+  antonyms: string | null;
+  derivatives: any | null;
+  part_of_speech: string | null;
+  note: string | null;
+  frequency: number;
+  difficulty: number;
+}
 
 const ExcelUpload = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [file, setFile] = useState<File | null>(null);
   const [vocabularyName, setVocabularyName] = useState("");
+  const [vocabType, setVocabType] = useState<VocabType>("word");
+  const [language, setLanguage] = useState("english");
+  const [subject, setSubject] = useState("");
   const [loading, setLoading] = useState(false);
 
   const downloadTemplate = () => {
     const rows = [
-      ["단어", "뜻", "예문", "품사", "메모"],
-      ["hello", "안녕", "Hello world!", "noun", "인사말"],
-      ["apple", "사과", "I ate an apple.", "noun", ""],
+      ["챕터", "단어", "뜻", "예문", "발음", "유의어", "반의어", "파생어", "품사", "메모", "빈도", "난이도"],
+      ["Chapter 1", "hello", "안녕", "Hello world!", "həˈloʊ", "hi,greet", "goodbye", "help:돕다, helpful:도움이 되는", "noun", "기본 인사", 4, 1],
+      ["", "apple", "사과", "I ate an apple.", "ˈæp.əl", "fruit", "-", "apples:사과들", "noun", "과일 단어", 3, 2],
+      ["Chapter 2", "comprehensive", "종합적인", "A comprehensive study.", "ˌkɑːm.prɪˈhen.sɪv", "thorough,extensive", "limited", "comprehend:이해하다", "adjective", "중요 토익 단어", 5, 4],
+      ["", "ambiguous", "모호한", "An ambiguous answer.", "æmˈbɪɡ.ju.us", "vague,unclear", "clear", "ambiguity:모호함", "adjective", "", 3, 3],
     ];
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [{ wch: 14 }, { wch: 18 }, { wch: 28 }, { wch: 10 }, { wch: 16 }];
+    ws["!cols"] = [
+      { wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 28 }, { wch: 15 },
+      { wch: 16 }, { wch: 14 }, { wch: 22 }, { wch: 10 }, { wch: 16 }, { wch: 6 }, { wch: 6 },
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "단어장");
-    XLSX.writeFile(wb, "단어장_템플릿.xlsx");
-    toast.success("Excel 템플릿이 다운로드되었습니다!");
+    XLSX.writeFile(wb, "고급_단어장_템플릿.xlsx");
+    toast.success("업그레이드된 Excel 템플릿이 다운로드되었습니다!");
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (selectedFile) {
-      // Check file extension
       const ext = selectedFile.name.split('.').pop()?.toLowerCase();
       if (ext === 'csv' || ext === 'xlsx' || ext === 'xls') {
         setFile(selectedFile);
       } else {
-        toast.error("CSV 또는 Excel 파일만 업로드 가능합니다.");
+        toast.error("CSV 또는 Excel 파일(.xlsx, .xls, .csv)만 업로드 가능합니다.");
       }
     }
   };
 
-  const parseCSV = (text: string): any[] => {
-    // Remove NULL bytes that cause PostgreSQL errors
-    const cleanText = text.replace(/\u0000/g, '');
-    
-    const lines = cleanText.split('\n').filter(line => line.trim());
-    if (lines.length < 2) return [];
+  const parseWorkbookOrCsvData = (rows: any[][]): ParsedWordInput[] => {
+    if (rows.length < 2) return [];
 
-    const words = [];
-
-    for (let i = 1; i < lines.length; i++) {
-      const values = lines[i].split(',').map(v => v.trim());
-      if (values[0] && values[1]) { // At least word and meaning required
-        words.push({
-          word: values[0],
-          meaning: values[1],
-          example: values[2] || null,
-          part_of_speech: values[3] || null,
-          note: values[4] || null,
-        });
-      }
+    let hasHeader = false;
+    let headers: string[] = [];
+    if (rows.length > 0 && rows[0]) {
+      headers = rows[0].map(h => String(h || "").trim().toLowerCase());
+      hasHeader = headers.some(h => h.includes("단어") || h.includes("word") || h.includes("뜻") || h.includes("meaning") || h.includes("챕터") || h.includes("chapter"));
     }
 
-    return words;
+    const colMap = {
+      chapter: 0,
+      word: 1,
+      meaning: 2,
+      example: 3,
+      pronunciation: 4,
+      synonyms: 5,
+      antonyms: 6,
+      derivatives: 7,
+      partOfSpeech: 8,
+      note: 9,
+      frequency: 10,
+      difficulty: 11,
+    };
+
+    if (hasHeader) {
+      headers.forEach((h, idx) => {
+        if (h.includes("챕터") || h.includes("chapter") || h.includes("단원")) colMap.chapter = idx;
+        else if (h.includes("단어") || h.includes("word") || h.includes("질문") || h.includes("항목")) colMap.word = idx;
+        else if (h.includes("뜻") || h.includes("meaning") || h.includes("정답") || h.includes("풀이")) colMap.meaning = idx;
+        else if (h.includes("예문") || h.includes("example") || h.includes("문장")) colMap.example = idx;
+        else if (h.includes("발음") || h.includes("pronunciation")) colMap.pronunciation = idx;
+        else if (h.includes("유의어") || h.includes("synonym")) colMap.synonyms = idx;
+        else if (h.includes("반의어") || h.includes("antonym")) colMap.antonyms = idx;
+        else if (h.includes("파생어") || h.includes("derivative")) colMap.derivatives = idx;
+        else if (h.includes("품사") || h.includes("part")) colMap.partOfSpeech = idx;
+        else if (h.includes("메모") || h.includes("note") || h.includes("설명")) colMap.note = idx;
+        else if (h.includes("빈도") || h.includes("frequency")) colMap.frequency = idx;
+        else if (h.includes("난이도") || h.includes("difficulty")) colMap.difficulty = idx;
+      });
+    }
+
+    const startIndex = hasHeader ? 1 : 0;
+    const parsedWords: ParsedWordInput[] = [];
+    let currentChapter = "Chapter 1";
+
+    for (let i = startIndex; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || row.length === 0) continue;
+
+      const rawChapter = row[colMap.chapter] !== undefined && row[colMap.chapter] !== null ? String(row[colMap.chapter]).trim() : "";
+      const wordText = row[colMap.word] !== undefined && row[colMap.word] !== null ? String(row[colMap.word]).trim() : "";
+      const meaningText = row[colMap.meaning] !== undefined && row[colMap.meaning] !== null ? String(row[colMap.meaning]).trim() : "";
+
+      if (!wordText && !meaningText) continue;
+
+      if (rawChapter) {
+        currentChapter = rawChapter;
+      }
+
+      let derivativesVal: any = null;
+      const rawDerivatives = row[colMap.derivatives] !== undefined && row[colMap.derivatives] !== null ? String(row[colMap.derivatives]).trim() : "";
+      if (rawDerivatives) {
+        try {
+          if (rawDerivatives.startsWith("[") || rawDerivatives.startsWith("{")) {
+            derivativesVal = JSON.parse(rawDerivatives);
+          } else {
+            derivativesVal = rawDerivatives.split(/[,;]+/).map(item => {
+              const [w, m] = item.split(/[:：]/).map(s => s.trim());
+              return w ? { word: w, meaning: m || "" } : null;
+            }).filter(Boolean);
+          }
+        } catch {
+          derivativesVal = [{ word: rawDerivatives, meaning: "" }];
+        }
+      }
+
+      const freqNum = Number(row[colMap.frequency]);
+      const diffNum = Number(row[colMap.difficulty]);
+
+      parsedWords.push({
+        chapterName: currentChapter || "Chapter 1",
+        word: wordText || meaningText,
+        meaning: meaningText || wordText,
+        example: row[colMap.example] !== undefined && row[colMap.example] !== null ? String(row[colMap.example]).trim() : null,
+        pronunciation: row[colMap.pronunciation] !== undefined && row[colMap.pronunciation] !== null ? String(row[colMap.pronunciation]).trim() : null,
+        synonyms: row[colMap.synonyms] !== undefined && row[colMap.synonyms] !== null ? String(row[colMap.synonyms]).trim() : null,
+        antonyms: row[colMap.antonyms] !== undefined && row[colMap.antonyms] !== null ? String(row[colMap.antonyms]).trim() : null,
+        derivatives: derivativesVal,
+        part_of_speech: row[colMap.partOfSpeech] !== undefined && row[colMap.partOfSpeech] !== null ? String(row[colMap.partOfSpeech]).trim() : null,
+        note: row[colMap.note] !== undefined && row[colMap.note] !== null ? String(row[colMap.note]).trim() : null,
+        frequency: Number.isFinite(freqNum) && freqNum >= 1 && freqNum <= 5 ? freqNum : 0,
+        difficulty: Number.isFinite(diffNum) && diffNum >= 1 && diffNum <= 5 ? diffNum : 0,
+      });
+    }
+
+    return parsedWords;
   };
 
-  const parseExcel = async (file: File): Promise<any[]> => {
+  const parseExcel = async (file: File): Promise<ParsedWordInput[]> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      
       reader.onload = (e) => {
         try {
           const data = e.target?.result;
@@ -81,34 +180,23 @@ const ExcelUpload = () => {
           const sheetName = workbook.SheetNames[0];
           const worksheet = workbook.Sheets[sheetName];
           const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
-
-          console.log("[ExcelUpload] Parsed Excel data:", jsonData);
-
-          const words = [];
-          for (let i = 1; i < jsonData.length; i++) {
-            const row = jsonData[i];
-            if (row[0] && row[1]) { // At least word and meaning required
-              words.push({
-                word: String(row[0]).trim(),
-                meaning: String(row[1]).trim(),
-                example: row[2] ? String(row[2]).trim() : null,
-                part_of_speech: row[3] ? String(row[3]).trim() : null,
-                note: row[4] ? String(row[4]).trim() : null,
-              });
-            }
-          }
-
-          console.log("[ExcelUpload] Parsed words:", words);
-          resolve(words);
+          resolve(parseWorkbookOrCsvData(jsonData));
         } catch (error) {
-          console.error("[ExcelUpload] Error parsing Excel:", error);
           reject(error);
         }
       };
-
       reader.onerror = () => reject(new Error("Failed to read file"));
       reader.readAsBinaryString(file);
     });
+  };
+
+  const parseCSV = (text: string): ParsedWordInput[] => {
+    const cleanText = text.replace(/\u0000/g, '');
+    const lines = cleanText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const rows = lines.map(line => {
+      return line.split(',').map(v => v.trim().replace(/^["'](.*)["']$/, '$1'));
+    });
+    return parseWorkbookOrCsvData(rows);
   };
 
   const handleUpload = async () => {
@@ -116,14 +204,16 @@ const ExcelUpload = () => {
       toast.error("단어장 이름과 파일을 모두 입력해주세요.");
       return;
     }
+    if ((vocabType === "quiz" || vocabType === "blank") && !subject.trim()) {
+      toast.error("과목명을 입력해주세요.");
+      return;
+    }
 
     setLoading(true);
 
     try {
-      let words: any[] = [];
+      let words: ParsedWordInput[] = [];
       const ext = file.name.split('.').pop()?.toLowerCase();
-
-      console.log("[ExcelUpload] File type:", ext);
 
       if (ext === 'csv') {
         const text = await file.text();
@@ -132,80 +222,113 @@ const ExcelUpload = () => {
         words = await parseExcel(file);
       }
 
-      console.log("[ExcelUpload] Parsed words count:", words.length);
-
       if (words.length === 0) {
-        toast.error("올바른 형식의 데이터가 없습니다. 템플릿을 확인해주세요.");
+        toast.error("올바른 형식의 단어 데이터가 없습니다. 템플릿을 확인해주세요.");
         setLoading(false);
         return;
       }
 
+      const chapterMap = new Map<string, string>();
+      const chapterList: Array<{ name: string; id: string }> = [];
+
+      for (const w of words) {
+        if (!chapterMap.has(w.chapterName)) {
+          const chId = crypto.randomUUID();
+          chapterMap.set(w.chapterName, chId);
+          chapterList.push({ name: w.chapterName, id: chId });
+        }
+      }
+
+      const finalDescription = vocabType !== "word" && subject.trim() ? `[과목: ${subject.trim()}]` : null;
+      const finalLanguage = vocabType === "word" ? language : vocabType;
+
       if (user) {
+        const vocabId = crypto.randomUUID();
         const vocabulary = {
-          id: crypto.randomUUID(),
+          id: vocabId,
           user_id: user.id,
           name: vocabularyName.trim(),
-          description: null,
-          language: "english",
+          description: finalDescription,
+          language: finalLanguage,
           is_public: false,
-          share_code: "",
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
-        const vocabularyResult = await mutateVocabularyData(user.id, { table: "vocabularies", operation: "insert", payload: vocabulary });
-        const chapterId = crypto.randomUUID();
-        await mutateVocabularyData(user.id, {
-          table: "chapters",
-          operation: "insert",
-          payload: { id: chapterId, vocabulary_id: vocabulary.id, name: "Chapter 1", description: null, order_index: 0 },
-        });
+
+        await mutateVocabularyData(user.id, { table: "vocabularies", operation: "insert", payload: vocabulary });
+
+        for (let idx = 0; idx < chapterList.length; idx++) {
+          const ch = chapterList[idx];
+          await mutateVocabularyData(user.id, {
+            table: "chapters",
+            operation: "insert",
+            payload: {
+              id: ch.id,
+              vocabulary_id: vocabId,
+              name: ch.name,
+              description: null,
+              order_index: idx,
+            },
+          });
+        }
 
         const wordsToInsert = words.map((w, index) => ({
           id: crypto.randomUUID(),
-          vocabulary_id: vocabulary.id,
-          chapter_id: chapterId,
+          vocabulary_id: vocabId,
+          chapter_id: chapterMap.get(w.chapterName) || chapterList[0].id,
           word: w.word,
           meaning: w.meaning,
           example: w.example,
+          pronunciation: w.pronunciation,
+          synonyms: w.synonyms,
+          antonyms: w.antonyms,
+          derivatives: w.derivatives ? JSON.stringify(w.derivatives) : null,
           part_of_speech: w.part_of_speech,
           note: w.note,
+          frequency: w.frequency,
+          difficulty: w.difficulty,
           order_index: index,
         }));
 
-        // Save in large batches instead of one request per word.
         for (let i = 0; i < wordsToInsert.length; i += 500) {
-          await mutateVocabularyData(user.id, { table: "words", operation: "insert", payload: wordsToInsert.slice(i, i + 500) });
+          await mutateVocabularyData(user.id, {
+            table: "words",
+            operation: "insert",
+            payload: wordsToInsert.slice(i, i + 500),
+          });
         }
 
-        toast.success(vocabularyResult.offline
-          ? `기기에 단어장을 저장했습니다. 인터넷 연결 시 자동 동기화돼요. (${words.length}개 단어)`
-          : `단어장이 생성되었습니다! (${words.length}개 단어)`);
-        navigate(`/vocabularies/${vocabulary.id}`);
+        toast.success(`단어장이 생성되었습니다! (${chapterList.length}개 챕터, 총 ${words.length}개 단어)`);
+        navigate(`/vocabularies/${vocabId}`);
       } else {
-        // Save to localStorage for non-logged-in users
-        const { localStorageService } = await import("@/services/localStorageService");
         const vocab = localStorageService.saveVocabulary({
           name: vocabularyName.trim(),
-          description: null,
-          language: "english",
+          description: finalDescription,
+          language: finalLanguage,
         });
+
         const wordsToInsert = words.map((w, index) => ({
           vocabulary_id: vocab.id,
+          chapter_id: null,
           word: w.word,
           meaning: w.meaning,
-          example: w.example || null,
-          note: w.note || null,
-          part_of_speech: w.part_of_speech || null,
-          chapter_id: null,
+          example: w.example,
+          note: w.note,
+          part_of_speech: w.part_of_speech,
+          synonyms: w.synonyms,
+          antonyms: w.antonyms,
+          frequency: w.frequency,
+          difficulty: w.difficulty,
           order_index: index,
         }));
+
         localStorageService.saveWords(wordsToInsert);
         toast.success(`단어장이 생성되었습니다! (${words.length}개 단어)`);
         navigate(`/vocabularies/${vocab.id}`);
       }
     } catch (error) {
-      console.error("Error uploading file:", error);
-      toast.error("파일 업로드에 실패했습니다.");
+      console.error("Error uploading advanced excel file:", error);
+      toast.error("엑셀 파일 처리 중 오류가 발생했습니다.");
     } finally {
       setLoading(false);
     }
@@ -213,47 +336,31 @@ const ExcelUpload = () => {
 
   return (
     <div className="min-h-screen bg-background pb-20">
-      <Header title="Excel로 단어장 만들기" showBack />
+      <Header title="Excel 단어장 업그레이드 업로드" showBack />
       
       <div className="max-w-screen-xl mx-auto px-4 py-6 space-y-6">
         <Card>
           <CardHeader>
-            <CardTitle>템플릿 다운로드</CardTitle>
+            <CardTitle className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-primary" />
+              업그레이드된 Excel 템플릿 다운로드
+            </CardTitle>
             <CardDescription>
-              먼저 Excel 템플릿을 다운로드하여 단어를 입력하세요
+              챕터 자동 상속(빈칸 시 위 챕터 유지), 예문, 발음, 유의어, 반의어, 파생어까지 완벽 지원하는 템플릿을 다운로드하세요.
             </CardDescription>
           </CardHeader>
           <CardContent>
             <Button onClick={downloadTemplate} variant="outline" className="w-full">
               <Download className="w-4 h-4 mr-2" />
-              Excel 템플릿 다운로드 (.xlsx)
+              고급 Excel 템플릿 다운로드 (.xlsx)
             </Button>
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle>파일 형식</CardTitle>
-            <CardDescription>
-              열 순서: 단어, 뜻, 예문, 품사, 메모
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            <ul className="space-y-2">
-              <li>• 첫 번째 행: 헤더 (단어, 뜻, 예문, 품사, 메모)</li>
-              <li>• 두 번째 행부터: 데이터</li>
-              <li>• 단어와 뜻은 필수, 나머지는 선택</li>
-              <li>• Excel(.xlsx, .xls) 또는 CSV(.csv) 모두 지원</li>
-            </ul>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>파일 업로드</CardTitle>
-            <CardDescription>
-              작성한 파일을 업로드하여 단어장을 생성하세요
-            </CardDescription>
+            <CardTitle>단어장 설정</CardTitle>
+            <CardDescription>단어장 종류 및 분류를 선택하세요</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="space-y-2">
@@ -262,29 +369,91 @@ const ExcelUpload = () => {
                 id="vocab-name"
                 value={vocabularyName}
                 onChange={(e) => setVocabularyName(e.target.value)}
-                placeholder="예: 토익 필수 단어"
+                placeholder="예: 2026 수능 완벽 대비 단어장"
               />
             </div>
 
             <div className="space-y-2">
-              <Label>파일 선택</Label>
+              <Label>단어장 종류</Label>
+              <div className="grid grid-cols-3 gap-2">
+                <Button
+                  type="button"
+                  variant={vocabType === "word" ? "default" : "outline"}
+                  onClick={() => setVocabType("word")}
+                  className="flex items-center gap-1.5"
+                >
+                  <BookOpen className="w-4 h-4" />
+                  단어형
+                </Button>
+                <Button
+                  type="button"
+                  variant={vocabType === "quiz" ? "default" : "outline"}
+                  onClick={() => setVocabType("quiz")}
+                  className="flex items-center gap-1.5"
+                >
+                  <Brain className="w-4 h-4" />
+                  퀴즈형
+                </Button>
+                <Button
+                  type="button"
+                  variant={vocabType === "blank" ? "default" : "outline"}
+                  onClick={() => setVocabType("blank")}
+                  className="flex items-center gap-1.5"
+                >
+                  <FileQuestion className="w-4 h-4" />
+                  빈칸형
+                </Button>
+              </div>
+            </div>
+
+            {vocabType === "word" ? (
+              <div className="space-y-2">
+                <Label htmlFor="language">언어 선택</Label>
+                <Select value={language} onValueChange={setLanguage}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="english">영어</SelectItem>
+                    <SelectItem value="chinese">중국어</SelectItem>
+                    <SelectItem value="japanese">일본어</SelectItem>
+                    <SelectItem value="korean">한국어</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label htmlFor="subject">과목 입력</Label>
+                <Input
+                  id="subject"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  placeholder="예: 한국사, 과학, 수능 국어, 프로그래밍 등"
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>파일 업로드</CardTitle>
+            <CardDescription>작성한 Excel 또는 CSV 파일을 업로드하세요</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <Label>파일 선택 (.xlsx, .xls, .csv)</Label>
               <label className="block">
                 <div className="border-2 border-dashed border-border rounded-lg p-8 text-center cursor-pointer hover:bg-muted/50 transition-colors">
                   {file ? (
                     <div>
                       <Upload className="w-8 h-8 mx-auto mb-2 text-primary" />
                       <p className="font-medium">{file.name}</p>
-                      <p className="text-sm text-muted-foreground mt-1">
-                        다른 파일을 선택하려면 클릭하세요
-                      </p>
+                      <p className="text-sm text-muted-foreground mt-1">다른 파일을 선택하려면 클릭하세요</p>
                     </div>
                   ) : (
                     <div>
                       <Upload className="w-8 h-8 mx-auto mb-2 text-muted-foreground" />
                       <p className="font-medium">파일을 선택하세요</p>
-                      <p className="text-sm text-muted-foreground mt-1">
-                        CSV 또는 Excel 파일 (.csv, .xlsx, .xls)
-                      </p>
+                      <p className="text-sm text-muted-foreground mt-1">Excel (.xlsx, .xls) 또는 CSV (.csv)</p>
                     </div>
                   )}
                 </div>
@@ -303,7 +472,7 @@ const ExcelUpload = () => {
               className="w-full"
               size="lg"
             >
-              {loading ? "업로드 중..." : "단어장 만들기"}
+              {loading ? "처리 및 업로드 중..." : "업그레이드된 단어장 생성하기"}
             </Button>
           </CardContent>
         </Card>
