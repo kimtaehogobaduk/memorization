@@ -50,7 +50,7 @@ const Study = () => {
     if (id && !authLoading) {
       loadWords();
     }
-  }, [id, authLoading, favoritesOnly]);
+  }, [id, authLoading, favoritesOnly, chapterId]);
 
   const loadWords = async () => {
     try {
@@ -68,6 +68,9 @@ const Study = () => {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
         let wordsData = loadLocalWords(id!);
+        if (chapterId) {
+          wordsData = wordsData.filter(w => w.chapter_id === chapterId);
+        }
         if (favoriteIdSet) {
           wordsData = wordsData.filter(w => favoriteIdSet.has(w.id));
         }

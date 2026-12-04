@@ -14,7 +14,7 @@ import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateC
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
+import { isLocalVocab, loadLocalWords, loadLocalVocabulary, loadLocalChapters, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { exportQuizTestPaper } from "@/lib/quizTestPaper";
@@ -173,10 +173,19 @@ const Quiz = () => {
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
+        if (chapterId) {
+          const localChapters = loadLocalChapters(id!);
+          const found = localChapters.find((c) => c.id === chapterId);
+          if (found) setChapterName(found.name);
+        } else {
+          setChapterName("");
+        }
         const words = loadLocalWords(id!);
-        const count = favoritesOnly
-          ? words.filter((w) => studyNotes.isFavorite(w.id, id)).length
-          : words.length;
+        const count = words.filter(
+          (w) =>
+            (!chapterId || w.chapter_id === chapterId) &&
+            (!favoritesOnly || studyNotes.isFavorite(w.id, id)),
+        ).length;
         setWordCount(count);
         setIsSharedVocab(false);
         setIsOwner(false);

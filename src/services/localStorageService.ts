@@ -9,6 +9,15 @@ export interface LocalVocabulary {
   source_vocab_id?: string;
 }
 
+export interface LocalChapter {
+  id: string;
+  vocabulary_id: string;
+  name: string;
+  description: string | null;
+  order_index: number;
+  created_at: string;
+}
+
 export interface LocalWord {
   id: string;
   vocabulary_id: string;
@@ -29,6 +38,7 @@ export interface LocalWord {
 }
 
 const VOCABULARIES_KEY = "local_vocabularies";
+const CHAPTERS_KEY = "local_chapters";
 const WORDS_KEY = "local_words";
 
 export const localStorageService = {
@@ -63,7 +73,43 @@ export const localStorageService = {
   deleteVocabulary(id: string): void {
     const vocabs = this.getVocabularies();
     localStorage.setItem(VOCABULARIES_KEY, JSON.stringify(vocabs.filter(v => v.id !== id)));
+    localStorage.setItem(CHAPTERS_KEY, JSON.stringify(this.getChapters().filter(c => c.vocabulary_id !== id)));
     localStorage.setItem(WORDS_KEY, JSON.stringify(this.getWords().filter(w => w.vocabulary_id !== id)));
+  },
+  getChapters(): LocalChapter[] {
+    const data = localStorage.getItem(CHAPTERS_KEY);
+    return data ? JSON.parse(data) : [];
+  },
+  getChaptersByVocabulary(vocabularyId: string): LocalChapter[] {
+    return this.getChapters()
+      .filter(c => c.vocabulary_id === vocabularyId)
+      .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0));
+  },
+  saveChapters(
+    chapters: Array<Omit<LocalChapter, "id" | "created_at"> & { id?: string }>,
+  ): LocalChapter[] {
+    const existing = this.getChapters();
+    const now = new Date().toISOString();
+    const newChapters: LocalChapter[] = chapters.map((c, idx) => ({
+      ...c,
+      id: c.id || `local_ch_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+      created_at: now,
+    }));
+    localStorage.setItem(CHAPTERS_KEY, JSON.stringify([...existing, ...newChapters]));
+    return newChapters;
+  },
+  updateChapter(id: string, updates: Partial<LocalChapter>): void {
+    const chapters = this.getChapters();
+    const index = chapters.findIndex(c => c.id === id);
+    if (index !== -1) {
+      chapters[index] = { ...chapters[index], ...updates };
+      localStorage.setItem(CHAPTERS_KEY, JSON.stringify(chapters));
+    }
+  },
+  deleteChapter(id: string): void {
+    localStorage.setItem(CHAPTERS_KEY, JSON.stringify(this.getChapters().filter(c => c.id !== id)));
+    const words = this.getWords().map(w => (w.chapter_id === id ? { ...w, chapter_id: null } : w));
+    localStorage.setItem(WORDS_KEY, JSON.stringify(words));
   },
   getWords(): LocalWord[] {
     const data = localStorage.getItem(WORDS_KEY);

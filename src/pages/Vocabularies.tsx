@@ -40,9 +40,20 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { getOfflineVocabularies, loadWordsWithOffline, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import {
+  getOfflineVocabularies,
+  getOfflineVocabularyBundle,
+  loadWordsWithOffline,
+  mutateVocabularyData,
+} from "@/services/offlineVocabularyService";
 import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import { getMyClonedRestrictions } from "@/services/analyticsApi";
+import {
+  EXCEL_COLUMN_WIDTHS,
+  buildVocabularyExportAoa,
+  type ExportableWordRow,
+} from "@/lib/excelParser";
+import { isLocalVocab, loadLocalChapters } from "@/utils/localVocabHelper";
 
 interface Vocabulary {
   id: string;
@@ -280,29 +291,55 @@ const Vocabularies = () => {
       return;
     }
     try {
-      let words: any[] = [];
-      
-      if (user) {
+      let words: Array<ExportableWordRow & { order_index?: number | null }> = [];
+      let chapterRows: Array<{ id: string; name: string; order_index?: number | null }> = [];
+
+      if (user && !isLocalVocab(vocabId)) {
         words = await loadWordsWithOffline(user.id, [vocabId]);
+        if (navigator.onLine) {
+          const { data: chData } = await supabase
+            .from("chapters")
+            .select("id, name, order_index")
+            .eq("vocabulary_id", vocabId)
+            .order("order_index", { ascending: true });
+          if (chData && chData.length > 0) {
+            chapterRows = chData;
+          } else {
+            const cached = await getOfflineVocabularyBundle(user.id, vocabId);
+            chapterRows = cached?.chapters || [];
+          }
+        } else {
+          const cached = await getOfflineVocabularyBundle(user.id, vocabId);
+          chapterRows = cached?.chapters || [];
+        }
       } else {
         const { localStorageService } = await import("@/services/localStorageService");
         words = localStorageService.getWordsByVocabulary(vocabId);
+        chapterRows = loadLocalChapters(vocabId);
       }
 
-      const vocab = vocabularies.find(v => v.id === vocabId);
-      const exportData = words.map(w => ({
-        "단어": w.word,
-        "뜻": w.meaning,
-        "예문": w.example || "",
-        "품사": w.part_of_speech || "",
-        "메모": w.note || "",
-      }));
+      const chapterNamesById = new Map<string, string>();
+      const chapterOrderById = new Map<string, number>();
+      chapterRows.forEach((ch, idx) => {
+        chapterNamesById.set(ch.id, ch.name);
+        chapterOrderById.set(ch.id, ch.order_index ?? idx);
+      });
 
-      const ws = XLSX.utils.json_to_sheet(exportData);
+      const sortedWords = [...words].sort((a, b) => {
+        const chOrderA = a.chapter_id ? (chapterOrderById.get(a.chapter_id) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+        const chOrderB = b.chapter_id ? (chapterOrderById.get(b.chapter_id) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+        if (chOrderA !== chOrderB) return chOrderA - chOrderB;
+        return (a.order_index ?? 0) - (b.order_index ?? 0);
+      });
+
+      const vocab = vocabularies.find((v) => v.id === vocabId);
+      const exportAoa = buildVocabularyExportAoa(sortedWords, chapterNamesById);
+      const ws = XLSX.utils.aoa_to_sheet(exportAoa);
+      ws["!cols"] = EXCEL_COLUMN_WIDTHS;
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "단어장");
-      XLSX.writeFile(wb, `${vocab?.name || "단어장"}.xlsx`);
-      
+      XLSX.writeFile(wb, `${vocab?.name || "단어장"}.xlsx`, { bookType: "xlsx" });
+
       toast.success("Excel 파일로 내보내기가 완료되었습니다.");
     } catch (error) {
       console.error("Error exporting to Excel:", error);

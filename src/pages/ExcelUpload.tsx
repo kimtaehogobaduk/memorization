@@ -12,7 +12,14 @@ import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { localStorageService } from "@/services/localStorageService";
-import { parseCSVText, parseWorkbookOrCsvData, type ParsedWordInput, type VocabType } from "@/lib/excelParser";
+import {
+  EXCEL_COLUMN_WIDTHS,
+  EXCEL_STANDARD_HEADERS,
+  parseCSVText,
+  parseWorkbookSheets,
+  type ParsedWordInput,
+  type VocabType,
+} from "@/lib/excelParser";
 
 const ExcelUpload = () => {
   const { user } = useAuth();
@@ -26,20 +33,17 @@ const ExcelUpload = () => {
 
   const downloadTemplate = () => {
     const rows = [
-      ["챕터", "단어", "뜻", "예문", "발음", "유의어", "반의어", "파생어", "품사", "메모", "빈도", "난이도"],
+      [...EXCEL_STANDARD_HEADERS],
       ["Chapter 1", "hello", "안녕", "Hello world!", "həˈloʊ", "hi,greet", "goodbye", "help:돕다, helpful:도움이 되는", "noun", "기본 인사", 4, 1],
       ["", "apple", "사과", "I ate an apple.", "ˈæp.əl", "fruit", "-", "apples:사과들", "noun", "과일 단어", 3, 2],
       ["Chapter 2", "comprehensive", "종합적인", "A comprehensive study.", "ˌkɑːm.prɪˈhen.sɪv", "thorough,extensive", "limited", "comprehend:이해하다", "adjective", "중요 토익 단어", 5, 4],
       ["", "ambiguous", "모호한", "An ambiguous answer.", "æmˈbɪɡ.ju.us", "vague,unclear", "clear", "ambiguity:모호함", "adjective", "", 3, 3],
     ];
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = [
-      { wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 28 }, { wch: 15 },
-      { wch: 16 }, { wch: 14 }, { wch: 22 }, { wch: 10 }, { wch: 16 }, { wch: 6 }, { wch: 6 },
-    ];
+    ws["!cols"] = EXCEL_COLUMN_WIDTHS;
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "단어장");
-    XLSX.writeFile(wb, "단어장_템플릿.xlsx");
+    XLSX.writeFile(wb, "단어장_템플릿.xlsx", { bookType: "xlsx" });
     toast.success("단어장 Excel 템플릿이 다운로드되었습니다!");
   };
 
@@ -55,24 +59,17 @@ const ExcelUpload = () => {
     }
   };
 
-  const parseExcel = async (file: File): Promise<ParsedWordInput[]> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        try {
-          const data = e.target?.result;
-          const workbook = XLSX.read(data, { type: 'binary' });
-          const sheetName = workbook.SheetNames[0];
-          const worksheet = workbook.Sheets[sheetName];
-          const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][];
-          resolve(parseWorkbookOrCsvData(jsonData));
-        } catch (error) {
-          reject(error);
-        }
-      };
-      reader.onerror = () => reject(new Error("Failed to read file"));
-      reader.readAsBinaryString(file);
+  const parseExcel = async (targetFile: File): Promise<ParsedWordInput[]> => {
+    const buffer = await targetFile.arrayBuffer();
+    const workbook = XLSX.read(new Uint8Array(buffer), { type: "array" });
+    const sheets = workbook.SheetNames.map((sheetName) => {
+      const worksheet = workbook.Sheets[sheetName];
+      const rows = worksheet
+        ? (XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][])
+        : [];
+      return { name: sheetName, rows };
     });
+    return parseWorkbookSheets(sheets);
   };
 
   const handleUpload = async () => {
@@ -183,9 +180,23 @@ const ExcelUpload = () => {
           language: finalLanguage,
         });
 
+        const localChapterMap = new Map<string, string>();
+        const localChaptersToSave = chapterList.map((ch, idx) => {
+          const localChId = `local_ch_${crypto.randomUUID()}`;
+          localChapterMap.set(ch.name, localChId);
+          return {
+            id: localChId,
+            vocabulary_id: vocab.id,
+            name: ch.name,
+            description: null,
+            order_index: idx,
+          };
+        });
+        localStorageService.saveChapters(localChaptersToSave);
+
         const wordsToInsert = words.map((w, index) => ({
           vocabulary_id: vocab.id,
-          chapter_id: null,
+          chapter_id: localChapterMap.get(w.chapterName) || localChaptersToSave[0]?.id || null,
           word: w.word,
           meaning: w.meaning,
           example: w.example,
@@ -201,7 +212,7 @@ const ExcelUpload = () => {
         }));
 
         localStorageService.saveWords(wordsToInsert);
-        toast.success(`단어장이 생성되었습니다! (${words.length}개 단어)`);
+        toast.success(`단어장이 생성되었습니다! (${localChaptersToSave.length}개 챕터, 총 ${words.length}개 단어)`);
         navigate(`/vocabularies/${vocab.id}`);
       }
     } catch (error) {
@@ -268,9 +279,9 @@ const ExcelUpload = () => {
             </div>
 
             <div className="rounded-lg bg-background p-4 border border-border space-y-2">
-              <h4 className="font-semibold text-primary">챕터 자동 상속 규칙 예시</h4>
+              <h4 className="font-semibold text-primary">챕터 자동 상속 및 멀티 시트(Sheet) 규칙</h4>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                1번 행(첫 단어)에 챕터를 <strong>"Chapter 1"</strong>로 적고, 2번~10번 단어의 챕터 칸을 <strong>비워두면(빈칸)</strong> 단어 1~10은 모두 <strong>"Chapter 1"</strong>에 속하게 됩니다. 11번 단어에 <strong>"Chapter 2"</strong>라고 적으면 이후 비어있는 단어들은 다시 "Chapter 2"로 묶입니다.
+                1번 행(첫 단어)에 챕터를 <strong>"Chapter 1"</strong>로 적고, 2번~10번 단어의 챕터 칸을 <strong>비워두면(빈칸)</strong> 단어 1~10은 모두 <strong>"Chapter 1"</strong>에 속하게 됩니다. 11번 단어에 <strong>"Chapter 2"</strong>라고 적으면 이후 비어있는 단어들은 다시 "Chapter 2"로 묶입니다. 또한 <strong>여러 시트(Sheet)</strong>가 있는 엑셀 파일도 모든 시트를 한 번에 읽어오며, 챕터 열이 비어 있으면 시트 이름으로 자동 구분됩니다.
               </p>
             </div>
           </CardContent>

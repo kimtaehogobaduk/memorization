@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getOfflineVocabularyBundle } from "@/services/offlineVocabularyService";
 import { fetchLinkSharedVocabulary, getActiveShareToken } from "@/services/analyticsApi";
-import { isLocalVocab, loadLocalVocabulary } from "@/utils/localVocabHelper";
+import { isLocalVocab, loadLocalChapters, loadLocalVocabulary } from "@/utils/localVocabHelper";
 
 export type QuizSessionType =
   | "multiple"
@@ -383,6 +383,10 @@ export async function resolveVocabDisplayInfo(
   if (isLocalVocab(singleId)) {
     const local = loadLocalVocabulary(singleId);
     if (local?.name) vocabularyName = local.name;
+    if (chapterId) {
+      const localChapter = loadLocalChapters(singleId).find((c) => c.id === chapterId);
+      if (localChapter?.name) chapterName = localChapter.name;
+    }
     return { vocabularyName, chapterName };
   }
 

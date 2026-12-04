@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import * as XLSX from "xlsx";
-import { parseCSVText, parseWorkbookOrCsvData } from "../src/lib/excelParser";
+import {
+  EXCEL_COLUMN_WIDTHS,
+  EXCEL_STANDARD_HEADERS,
+  buildVocabularyExportAoa,
+  formatDerivativesForExcel,
+  parseCSVText,
+  parseWorkbookOrCsvData,
+  parseWorkbookSheets,
+} from "../src/lib/excelParser";
 
-// 1. 12-column template exact roundtrip + downward chapter fill-down inheritance (user example: 1-10 -> '3', 11-100 -> '9')
-const rows: unknown[][] = [
-  ["챕터", "단어", "뜻", "예문", "발음", "유의어", "반의어", "파생어", "품사", "메모", "빈도", "난이도"],
-];
+// 1. 12-column template exact roundtrip + OOXML ZIP signature + downward chapter fill-down inheritance
+const rows: unknown[][] = [[...EXCEL_STANDARD_HEADERS]];
 
 for (let i = 1; i <= 100; i++) {
   let chapterCell = "";
@@ -29,9 +35,15 @@ for (let i = 1; i <= 100; i++) {
 }
 
 const ws = XLSX.utils.aoa_to_sheet(rows);
+ws["!cols"] = EXCEL_COLUMN_WIDTHS;
 const wb = XLSX.utils.book_new();
 XLSX.utils.book_append_sheet(wb, ws, "단어장");
-const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+
+// Real OOXML (.xlsx) files are ZIP archives beginning with 'PK' (0x50, 0x4B)
+assert.equal(buf[0], 0x50);
+assert.equal(buf[1], 0x4b);
+
 const readWb = XLSX.read(buf, { type: "buffer" });
 const sheetRows = XLSX.utils.sheet_to_json(readWb.Sheets[readWb.SheetNames[0]], { header: 1 }) as unknown[][];
 
@@ -60,7 +72,7 @@ Chapter 2,"ambiguous","모호한","An ambiguous answer.",,"vague, unclear","clea
 
 const csvParsed = parseCSVText(csvSample);
 assert.equal(csvParsed.length, 2);
-assert.equal(csvParsed[0].chapterName, "Chapter 1"); // Leading blank defaults to Chapter 1
+assert.equal(csvParsed[0].chapterName, "Chapter 1");
 assert.equal(csvParsed[0].example, "Hello, world!");
 assert.equal(csvParsed[0].synonyms, "hi, greet");
 assert.deepEqual(csvParsed[0].derivatives, [
@@ -69,7 +81,107 @@ assert.deepEqual(csvParsed[0].derivatives, [
 ]);
 assert.equal(csvParsed[1].chapterName, "Chapter 2");
 assert.deepEqual(csvParsed[1].derivatives, [{ word: "ambiguity", meaning: "모호함" }]);
-assert.equal(csvParsed[1].frequency, 0); // Out-of-range (>5) safely normalized to 0
-assert.equal(csvParsed[1].difficulty, 0); // Negative safely normalized to 0
+assert.equal(csvParsed[1].frequency, 0);
+assert.equal(csvParsed[1].difficulty, 0);
 
-console.log("ALL EXCEL & CSV PARSER ASSERTIONS PASSED (102/102 rows verified)");
+// 3. Multi-sheet Excel workbook reading + sheet-name chapter fallback + explicit chapter override + empty sheet skipping
+const multiWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(
+  multiWb,
+  XLSX.utils.aoa_to_sheet([
+    [...EXCEL_STANDARD_HEADERS],
+    ["", "resilient", "회복력 있는", "", "", "", "", "", "adj", "", 4, 3],
+    ["Custom Ch", "lucid", "명쾌한", "", "", "", "", "", "adj", "", 3, 2],
+    ["", "candor", "솔직함", "", "", "", "", "", "noun", "", 2, 4],
+  ]),
+  "Day 1",
+);
+XLSX.utils.book_append_sheet(
+  multiWb,
+  XLSX.utils.aoa_to_sheet([
+    [...EXCEL_STANDARD_HEADERS],
+    ["", "ephemeral", "덧없는", "", "", "", "", "", "adj", "", 2, 5],
+  ]),
+  "Day 2",
+);
+XLSX.utils.book_append_sheet(multiWb, XLSX.utils.aoa_to_sheet([[]]), "EmptySheet");
+
+const multiBuf = XLSX.write(multiWb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+const parsedMultiReadWb = XLSX.read(multiBuf, { type: "buffer" });
+const multiSheetInputs = parsedMultiReadWb.SheetNames.map((name) => ({
+  name,
+  rows: XLSX.utils.sheet_to_json(parsedMultiReadWb.Sheets[name], { header: 1 }) as unknown[][],
+}));
+const multiParsed = parseWorkbookSheets(multiSheetInputs);
+assert.equal(multiParsed.length, 4);
+assert.equal(multiParsed[0].chapterName, "Day 1");
+assert.equal(multiParsed[1].chapterName, "Custom Ch");
+assert.equal(multiParsed[2].chapterName, "Custom Ch");
+assert.equal(multiParsed[3].chapterName, "Day 2");
+
+// 4. 12-column standard Excel export -> re-upload lossless round-trip verification
+const chapterNamesById = new Map<string, string>([
+  ["ch_a", "3"],
+  ["ch_b", "9"],
+]);
+const exportAoa = buildVocabularyExportAoa(
+  [
+    {
+      chapter_id: "ch_a",
+      word: "hello",
+      meaning: "안녕",
+      example: "Hello world!",
+      pronunciation: "həˈloʊ",
+      synonyms: "hi,greet",
+      antonyms: "goodbye",
+      derivatives: [{ word: "help", meaning: "돕다" }, { word: "helpful", meaning: "도움이 되는" }],
+      part_of_speech: "noun",
+      note: "기본 인사",
+      frequency: 4,
+      difficulty: 1,
+    },
+    {
+      chapter_id: "ch_b",
+      word: "ambiguous",
+      meaning: "모호한",
+      example: "An ambiguous answer.",
+      pronunciation: "æmˈbɪɡ.ju.us",
+      synonyms: "vague",
+      antonyms: "clear",
+      derivatives: JSON.stringify([{ word: "ambiguity", meaning: "모호함" }]),
+      part_of_speech: "adjective",
+      note: "중요",
+      frequency: 5,
+      difficulty: 4,
+    },
+  ],
+  chapterNamesById,
+);
+
+assert.equal(formatDerivativesForExcel([{ word: "solo", meaning: "" }]), "solo");
+const exportWs = XLSX.utils.aoa_to_sheet(exportAoa);
+const exportWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(exportWb, exportWs, "단어장");
+const exportBuf = XLSX.write(exportWb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+assert.equal(exportBuf[0], 0x50);
+assert.equal(exportBuf[1], 0x4b);
+
+const reReadWb = XLSX.read(exportBuf, { type: "buffer" });
+const reParsed = parseWorkbookSheets(
+  reReadWb.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(reReadWb.Sheets[name], { header: 1 }) as unknown[][],
+  })),
+);
+assert.equal(reParsed.length, 2);
+assert.equal(reParsed[0].chapterName, "3");
+assert.deepEqual(reParsed[0].derivatives, [
+  { word: "help", meaning: "돕다" },
+  { word: "helpful", meaning: "도움이 되는" },
+]);
+assert.equal(reParsed[1].chapterName, "9");
+assert.equal(reParsed[1].frequency, 5);
+assert.equal(reParsed[1].difficulty, 4);
+assert.deepEqual(reParsed[1].derivatives, [{ word: "ambiguity", meaning: "모호함" }]);
+
+console.log("ALL EXCEL TEMPLATE, MULTI-SHEET, EXPORT & ROUND-TRIP ASSERTIONS PASSED");

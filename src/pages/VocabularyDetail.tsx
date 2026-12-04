@@ -13,7 +13,7 @@ import { ShareSettingsCard } from "@/components/ShareSettingsCard";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { isLocalVocab, loadLocalWords, loadLocalVocabulary } from "@/utils/localVocabHelper";
+import { isLocalVocab, loadLocalWords, loadLocalVocabulary, loadLocalChapters } from "@/utils/localVocabHelper";
 import { localStorageService } from "@/services/localStorageService";
 import { studyNotes, STUDY_FAVORITES_CHANGED_EVENT, type FavoriteWord } from "@/lib/studyNotes";
 import { WordManager } from "@/components/WordManager";
@@ -332,16 +332,37 @@ const VocabularyDetail = () => {
           share_restriction: policy.sharePermission === "restricted_copy" ? "restricted_copy" : "full",
           source_vocab_id: id,
         });
+        const chapterIdMap = new Map<string, string>();
+        if (chapters.length > 0) {
+          const localChaptersToSave = chapters.map((ch, idx) => {
+            const newChId = `local_ch_${crypto.randomUUID()}`;
+            chapterIdMap.set(ch.id, newChId);
+            return {
+              id: newChId,
+              vocabulary_id: localVocab.id,
+              name: ch.name,
+              description: ch.description,
+              order_index: typeof ch.order_index === "number" ? ch.order_index : idx,
+            };
+          });
+          localStorageService.saveChapters(localChaptersToSave);
+        }
         if (words.length > 0) {
           localStorageService.saveWords(
             words.map((w, idx) => ({
               vocabulary_id: localVocab.id,
-              chapter_id: null,
+              chapter_id: w.chapter_id ? chapterIdMap.get(w.chapter_id) ?? null : null,
               word: w.word,
               meaning: w.meaning,
               example: w.example,
               note: w.note,
               part_of_speech: w.part_of_speech,
+              pronunciation: (w as any).pronunciation ?? null,
+              synonyms: w.synonyms ?? null,
+              antonyms: w.antonyms ?? null,
+              frequency: w.frequency ?? null,
+              difficulty: w.difficulty ?? null,
+              derivatives: w.derivatives ?? null,
               order_index: idx,
             })),
           );
@@ -506,7 +527,7 @@ const VocabularyDetail = () => {
         if (!vocab) { setVocabulary(null); return; }
         setVocabulary({ id: vocab.id, name: vocab.name, description: vocab.description, language: vocab.language, user_id: vocab.user_id } as any);
         setClonedRestriction(vocab.share_restriction || null);
-        setChapters([]);
+        setChapters(loadLocalChapters(id!) as any);
         setWords(loadLocalWords(id!) as any);
         return;
       }
@@ -686,7 +707,7 @@ const VocabularyDetail = () => {
     } else {
       const selected = words.filter(w => selectedWordIds.includes(w.id));
       if (isLocalVocab(id)) {
-        localStorageService.saveWords(selected.map(w => ({
+        localStorageService.saveWords(selected.map((w, idx) => ({
           vocabulary_id: id!,
           chapter_id: chapterActionTarget || null,
           word: w.word,
@@ -694,7 +715,13 @@ const VocabularyDetail = () => {
           example: w.example,
           note: w.note,
           part_of_speech: w.part_of_speech,
-          order_index: words.length,
+          pronunciation: (w as any).pronunciation ?? null,
+          synonyms: w.synonyms ?? null,
+          antonyms: w.antonyms ?? null,
+          frequency: w.frequency ?? null,
+          difficulty: w.difficulty ?? null,
+          derivatives: w.derivatives ?? null,
+          order_index: words.length + idx,
         } as any)));
         setWords(loadLocalWords(id!) as any);
       } else {
@@ -733,7 +760,19 @@ const VocabularyDetail = () => {
 
   const addChapter = async () => {
     if (!newChapterName.trim()) return;
-    if (isLocalVocab(id)) return;
+    if (isLocalVocab(id)) {
+      const [created] = localStorageService.saveChapters([{
+        vocabulary_id: id!,
+        name: newChapterName.trim(),
+        description: newChapterDescription.trim() || null,
+        order_index: chapters.length,
+      }]);
+      setChapters([...chapters, created as any]);
+      setShowAddChapter(false);
+      setNewChapterName("");
+      setNewChapterDescription("");
+      return;
+    }
     if (!user) return;
     const chapter = { id: crypto.randomUUID(), vocabulary_id: id, name: newChapterName.trim(), description: newChapterDescription.trim() || null, order_index: chapters.length };
     await mutateVocabularyData(user.id, { table: "chapters", operation: "insert", payload: chapter });
@@ -746,7 +785,14 @@ const VocabularyDetail = () => {
 
   const renameChapter = async (chapterId: string) => {
     if (!editingChapterName.trim()) return;
-    if (isLocalVocab(id)) return;
+    if (isLocalVocab(id)) {
+      localStorageService.updateChapter(chapterId, { name: editingChapterName.trim() });
+      setChapters(prev => prev.map(c => c.id === chapterId ? { ...c, name: editingChapterName.trim() } : c));
+      setEditingChapterId(null);
+      setEditingChapterName("");
+      toast.success("챕터 이름이 수정되었습니다");
+      return;
+    }
     if (user) await mutateVocabularyData(user.id, { table: "chapters", operation: "update", payload: { name: editingChapterName.trim() }, match: { id: chapterId } });
     setChapters(prev => prev.map(c => c.id === chapterId ? { ...c, name: editingChapterName.trim() } : c));
     await syncShareLinkIfActive(id);
@@ -756,7 +802,13 @@ const VocabularyDetail = () => {
   };
 
   const deleteChapter = async (chapterId: string) => {
-    if (isLocalVocab(id)) return;
+    if (isLocalVocab(id)) {
+      localStorageService.deleteChapter(chapterId);
+      if (selectedChapter === chapterId) setSelectedChapter(null);
+      await loadVocabulary();
+      toast.success("챕터가 삭제되었습니다");
+      return;
+    }
     // Move words to null chapter before deleting
     if (user) {
       await mutateVocabularyData(user.id, { table: "words", operation: "update", payload: { chapter_id: null }, match: { chapter_id: chapterId } });

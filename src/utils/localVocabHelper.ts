@@ -29,6 +29,10 @@ export const loadLocalVocabulary = (id: string) => {
   return localStorageService.getVocabulary(id);
 };
 
+export const loadLocalChapters = (vocabId: string) => {
+  return localStorageService.getChaptersByVocabulary(vocabId);
+};
+
 // Load settings from localStorage for non-logged-in users
 const SETTINGS_KEY = "local_user_settings";
 

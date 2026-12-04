@@ -1,5 +1,35 @@
 export type VocabType = "word" | "quiz" | "blank";
 
+export const EXCEL_STANDARD_HEADERS = [
+  "챕터",
+  "단어",
+  "뜻",
+  "예문",
+  "발음",
+  "유의어",
+  "반의어",
+  "파생어",
+  "품사",
+  "메모",
+  "빈도",
+  "난이도",
+] as const;
+
+export const EXCEL_COLUMN_WIDTHS = [
+  { wch: 14 },
+  { wch: 16 },
+  { wch: 18 },
+  { wch: 28 },
+  { wch: 15 },
+  { wch: 16 },
+  { wch: 14 },
+  { wch: 22 },
+  { wch: 10 },
+  { wch: 16 },
+  { wch: 6 },
+  { wch: 6 },
+];
+
 export interface ParsedWordInput {
   chapterName: string;
   word: string;
@@ -15,6 +45,21 @@ export interface ParsedWordInput {
   difficulty: number;
 }
 
+export interface ExportableWordRow {
+  chapter_id?: string | null;
+  word: string;
+  meaning: string;
+  example?: string | null;
+  pronunciation?: string | null;
+  synonyms?: string | null;
+  antonyms?: string | null;
+  derivatives?: unknown;
+  part_of_speech?: string | null;
+  note?: string | null;
+  frequency?: number | null;
+  difficulty?: number | null;
+}
+
 const cleanCell = (val: unknown): string => {
   if (val === undefined || val === null) return "";
   return String(val).trim();
@@ -26,7 +71,10 @@ const optionalCell = (val: unknown): string | null => {
 };
 
 /** Parses Excel/CSV rows into normalized word records with downward chapter inheritance. */
-export function parseWorkbookOrCsvData(rows: unknown[][]): ParsedWordInput[] {
+export function parseWorkbookOrCsvData(
+  rows: unknown[][],
+  options?: { defaultChapter?: string },
+): ParsedWordInput[] {
   if (!Array.isArray(rows) || rows.length === 0) return [];
 
   const firstRow = Array.isArray(rows[0]) ? rows[0] : [];
@@ -80,7 +128,8 @@ export function parseWorkbookOrCsvData(rows: unknown[][]): ParsedWordInput[] {
 
   const startIndex = hasHeader ? 1 : 0;
   const parsedWords: ParsedWordInput[] = [];
-  let currentChapter = "Chapter 1";
+  const fallbackChapter = cleanCell(options?.defaultChapter) || "Chapter 1";
+  let currentChapter = fallbackChapter;
 
   for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i];
@@ -140,7 +189,7 @@ export function parseWorkbookOrCsvData(rows: unknown[][]): ParsedWordInput[] {
     const diffNum = diffRaw ? Number(diffRaw) : NaN;
 
     parsedWords.push({
-      chapterName: currentChapter || "Chapter 1",
+      chapterName: currentChapter || fallbackChapter,
       word: wordText || meaningText,
       meaning: meaningText || wordText,
       example: optionalCell(row[colMap.example]),
@@ -156,6 +205,90 @@ export function parseWorkbookOrCsvData(rows: unknown[][]): ParsedWordInput[] {
   }
 
   return parsedWords;
+}
+
+/** Parses all sheets in a workbook, inheriting non-empty sheet names when multi-sheet files omit the Chapter column. */
+export function parseWorkbookSheets(
+  sheets: Array<{ name: string; rows: unknown[][] }>,
+): ParsedWordInput[] {
+  if (!Array.isArray(sheets) || sheets.length === 0) return [];
+
+  const nonEmptySheets = sheets.filter((sheet) => {
+    if (!Array.isArray(sheet.rows) || sheet.rows.length === 0) return false;
+    return parseWorkbookOrCsvData(sheet.rows).length > 0;
+  });
+
+  const isMultiSheet = nonEmptySheets.length > 1;
+  const allWords: ParsedWordInput[] = [];
+
+  for (const sheet of nonEmptySheets) {
+    const trimmedName = cleanCell(sheet.name);
+    const defaultChapter = isMultiSheet && trimmedName ? trimmedName : "Chapter 1";
+    const sheetWords = parseWorkbookOrCsvData(sheet.rows, { defaultChapter });
+    allWords.push(...sheetWords);
+  }
+
+  return allWords;
+}
+
+/** Formats stored derivatives JSON/array back into template-compatible `word:meaning` string. */
+export function formatDerivativesForExcel(derivatives: unknown): string {
+  if (!derivatives) return "";
+  let list: unknown[] = [];
+  if (Array.isArray(derivatives)) {
+    list = derivatives;
+  } else if (typeof derivatives === "string") {
+    const trimmed = derivatives.trim();
+    if (!trimmed) return "";
+    try {
+      const parsed = JSON.parse(trimmed);
+      list = Array.isArray(parsed) ? parsed : [parsed];
+    } catch {
+      return trimmed;
+    }
+  } else if (typeof derivatives === "object") {
+    list = [derivatives];
+  }
+
+  return list
+    .map((item) => {
+      if (!item || typeof item !== "object") return "";
+      const obj = item as Record<string, unknown>;
+      const w = cleanCell(obj.word);
+      const m = cleanCell(obj.meaning);
+      if (!w) return "";
+      return m ? `${w}:${m}` : w;
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** Builds a standard 12-column AOA table (header + rows) ready for SheetJS export. */
+export function buildVocabularyExportAoa(
+  words: ExportableWordRow[],
+  chapterNamesById: Map<string, string>,
+): unknown[][] {
+  const rows: unknown[][] = [[...EXCEL_STANDARD_HEADERS]];
+
+  for (const w of words) {
+    const chapterName = w.chapter_id ? chapterNamesById.get(w.chapter_id) || "" : "";
+    rows.push([
+      chapterName,
+      w.word ?? "",
+      w.meaning ?? "",
+      w.example ?? "",
+      w.pronunciation ?? "",
+      w.synonyms ?? "",
+      w.antonyms ?? "",
+      formatDerivativesForExcel(w.derivatives),
+      w.part_of_speech ?? "",
+      w.note ?? "",
+      typeof w.frequency === "number" && w.frequency >= 1 && w.frequency <= 5 ? w.frequency : "",
+      typeof w.difficulty === "number" && w.difficulty >= 1 && w.difficulty <= 5 ? w.difficulty : "",
+    ]);
+  }
+
+  return rows;
 }
 
 /** Splits an RFC-4180 CSV line while preserving quoted commas and escaped quotes. */
