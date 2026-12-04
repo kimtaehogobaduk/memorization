@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/PWA-Offline_IndexedDB-5A0FC8?style=for-the-badge&logo=pwa&logoColor=white" alt="PWA" />
 </p>
 
-> 본 문서는 **암기준섹** 애플리케이션의 **전체 44개 라우트(43개 기능 경로 + 404 폴백), 17개 데이터베이스 테이블, 27개 Express REST API, 10개 Supabase Edge Functions, 12열 Excel 파싱 명세, 6종 퀴즈 엔진, Google Docs형 3단계 공유 제어, KST 방문자 분석, 오프라인 IndexedDB 동기화 및 실제 구동 화면 캡처(48장)**를 빠짐없이 수록한 공식 통합 기술 백서이자 사용자 매뉴얼입니다.
+> 본 문서는 **암기준섹** 애플리케이션의 **전체 44개 라우트(43개 기능 경로 + 404 폴백), 17개 데이터베이스 테이블, 28개 Express REST API, 10개 Supabase Edge Functions, 12열 Excel 파싱 명세, 6종 퀴즈 엔진, Google Docs형 3단계 공유 제어, KST 방문자 분석, 오프라인 IndexedDB 동기화 및 실제 구동 화면 캡처(48장)**를 빠짐없이 수록한 공식 통합 기술 백서이자 사용자 매뉴얼입니다.
 
 </div>
 
@@ -117,13 +117,15 @@ amgi-junsuk/
 │   └── screenshots/                # README 내장용 라이브 고해상도 캡처 PNG 48장
 ├── public/
 │   ├── icons/                      # PWA 아이콘(192, 512), apple-touch-icon, favicon
+│   ├── templates/
+│   │   └── vocabulary-template.xlsx # 모든 기기 동일 제공용 사전 빌드 12열 표준 Excel 템플릿
 │   └── manifest.webmanifest        # PWA 웹 앱 매니페스트
 ├── data/
 │   ├── app-analytics.json          # 공유 링크, 권한 정책, 복제 맵, 조회수/방문자, 일일 사이트 방문 저장소
 │   └── avatars/                    # 로컬 Express 폴백 업로드 아바타 이미지 저장소
 ├── server/
 │   ├── config.ts                   # 환경 변수 로더 및 플레이스홀더 필터
-│   ├── index.ts                    # Express 진입점 (27개 /api/* 라우트 + Vite/dist 서빙)
+│   ├── index.ts                    # Express 진입점 (28개 /api/* 라우트 + Vite/dist 서빙)
 │   ├── routes/
 │   │   ├── admin.ts                # /api/admin/users, /api/delete-user
 │   │   ├── analytics.ts            # 공유 링크, 3단계 권한, 복제 추적, 조회수·프라이버시·사이트 방문
@@ -344,7 +346,7 @@ amgi-junsuk/
 
 ### 4.1 12열 표준 Excel 템플릿 (`단어장_템플릿.xlsx`) 정밀 명세
 
-상단의 **`단어장 Excel 템플릿 다운로드 (.xlsx)`** 버튼을 누르면 아래와 같이 열 너비(`!cols`)와 실제 작성 예시가 미리 채워진 `단어장_템플릿.xlsx` 파일이 즉시 생성됩니다. 첫 행은 헤더로 자동 감지되며, 헤더명이 다소 다르더라도 한국어/영어 키워드 매핑(`detectColumns`)을 통해 유연하게 열 위치를 찾습니다.
+상단의 **`단어장 Excel 템플릿 다운로드 (.xlsx)`** 버튼을 누르면 저장소에 사전 빌드되어 포함된 정적 OOXML 통합 문서(`public/templates/vocabulary-template.xlsx`)를 `/api/templates/vocabulary.xlsx` 및 `/templates/vocabulary-template.xlsx` 경로에서 직접 내려받아 데스크톱(Windows/macOS), 모바일(iOS/Android), PWA 환경 모두에서 동일한 `단어장_템플릿.xlsx` 파일을 제공합니다. 첫 행은 헤더로 자동 감지되며, 헤더명이 다소 다르더라도 한국어/영어 키워드 매핑(`detectColumns`)을 통해 유연하게 열 위치를 찾습니다.
 
 | 열 순서 (Index) | 기본 헤더명 | 별칭 자동 인식 (대소문자 무관) | 필수 여부 | 허용 값 / 작성 규칙 | 기본값 (미입력 시) |
 | :-: | :--- | :--- | :---: | :--- | :--- |
@@ -809,7 +811,7 @@ amgi-junsuk/
 
 ---
 
-### 14.3 Express REST API 전체 명세 (27개 엔드포인트, `server/index.ts`)
+### 14.3 Express REST API 전체 명세 (28개 엔드포인트, `server/index.ts`)
 
 | 도메인 | Method | Endpoint | 기능 상세 |
 | :--- | :--- | :--- | :--- |
@@ -839,6 +841,7 @@ amgi-junsuk/
 | | `GET` | `/api/analytics/admin/site-views` | 관리자용 오늘/어제(KST) 방문 수, 단어장별 조회수 및 링크 공유 요약 |
 | **프로필·상태** | `POST` | `/api/profile/avatar` | Storage 폴백용 프로필 이미지 Base64 업로드 (`data/avatars/`) |
 | | `GET` | `/api/avatars/:fileName` | 로컬 저장 프로필 아바타 정적 서빙 |
+| | `GET` | `/api/templates/vocabulary.xlsx` | 모든 기기 동일 제공용 12열 표준 Excel 템플릿(`.xlsx`) 첨부 다운로드 |
 | | `GET` | `/api/health` | 서버 헬스체크 (`{ status: "ok" }`) |
 
 ---

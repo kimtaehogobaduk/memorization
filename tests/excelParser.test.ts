@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import * as XLSX from "xlsx";
 import {
   EXCEL_COLUMN_WIDTHS,
@@ -183,5 +185,27 @@ assert.equal(reParsed[1].chapterName, "9");
 assert.equal(reParsed[1].frequency, 5);
 assert.equal(reParsed[1].difficulty, 4);
 assert.deepEqual(reParsed[1].derivatives, [{ word: "ambiguity", meaning: "모호함" }]);
+
+// 5. Actual bundled static .xlsx template file verification (public/templates/vocabulary-template.xlsx)
+const staticTemplatePath = path.resolve("public/templates/vocabulary-template.xlsx");
+assert.equal(fs.existsSync(staticTemplatePath), true, "Bundled template .xlsx must exist in public/templates/");
+const staticBuf = fs.readFileSync(staticTemplatePath);
+assert.equal(staticBuf[0], 0x50);
+assert.equal(staticBuf[1], 0x4b);
+const staticWb = XLSX.read(staticBuf, { type: "buffer" });
+assert.deepEqual(staticWb.SheetNames, ["단어장"]);
+const staticRows = XLSX.utils.sheet_to_json(staticWb.Sheets["단어장"], { header: 1 }) as unknown[][];
+assert.deepEqual(staticRows[0], [...EXCEL_STANDARD_HEADERS]);
+const staticParsed = parseWorkbookSheets(
+  staticWb.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(staticWb.Sheets[name], { header: 1 }) as unknown[][],
+  })),
+);
+assert.equal(staticParsed.length, 4);
+assert.equal(staticParsed[0].chapterName, "Chapter 1");
+assert.equal(staticParsed[1].chapterName, "Chapter 1");
+assert.equal(staticParsed[2].chapterName, "Chapter 2");
+assert.equal(staticParsed[3].chapterName, "Chapter 2");
 
 console.log("ALL EXCEL TEMPLATE, MULTI-SHEET, EXPORT & ROUND-TRIP ASSERTIONS PASSED");

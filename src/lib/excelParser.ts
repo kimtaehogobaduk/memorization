@@ -30,6 +30,20 @@ export const EXCEL_COLUMN_WIDTHS = [
   { wch: 6 },
 ];
 
+export const EXCEL_TEMPLATE_FILENAME = "단어장_템플릿.xlsx";
+export const EXCEL_TEMPLATE_PUBLIC_URL = "/templates/vocabulary-template.xlsx";
+export const EXCEL_TEMPLATE_API_URL = "/api/templates/vocabulary.xlsx";
+
+export function buildTemplateWorkbookAoa(): unknown[][] {
+  return [
+    [...EXCEL_STANDARD_HEADERS],
+    ["Chapter 1", "hello", "안녕", "Hello world!", "həˈloʊ", "hi,greet", "goodbye", "help:돕다, helpful:도움이 되는", "noun", "기본 인사", 4, 1],
+    ["", "apple", "사과", "I ate an apple.", "ˈæp.əl", "fruit", "-", "apples:사과들", "noun", "과일 단어", 3, 2],
+    ["Chapter 2", "comprehensive", "종합적인", "A comprehensive study.", "ˌkɑːm.prɪˈhen.sɪv", "thorough,extensive", "limited", "comprehend:이해하다", "adjective", "중요 토익 단어", 5, 4],
+    ["", "ambiguous", "모호한", "An ambiguous answer.", "æmˈbɪɡ.ju.us", "vague,unclear", "clear", "ambiguity:모호함", "adjective", "", 3, 3],
+  ];
+}
+
 export interface ParsedWordInput {
   chapterName: string;
   word: string;

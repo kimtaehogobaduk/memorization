@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import cors from "cors";
@@ -69,6 +70,34 @@ async function startServer() {
   app.post("/api/profile/avatar", handleUploadProfileAvatar);
   app.get("/api/avatars/:fileName", handleGetProfileAvatar);
 
+  app.get("/api/templates/vocabulary.xlsx", (_req, res) => {
+    const publicTemplatePath = path.join(rootDir, "public", "templates", "vocabulary-template.xlsx");
+    const distTemplatePath = path.join(rootDir, "dist", "templates", "vocabulary-template.xlsx");
+    const templatePath = fs.existsSync(publicTemplatePath)
+      ? publicTemplatePath
+      : fs.existsSync(distTemplatePath)
+        ? distTemplatePath
+        : null;
+
+    if (!templatePath) {
+      res.status(404).json({ error: "Excel template file not found" });
+      return;
+    }
+
+    const encodedName = encodeURIComponent("단어장_템플릿.xlsx");
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="vocabulary-template.xlsx"; filename*=UTF-8''${encodedName}`,
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(templatePath);
+  });
+
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 
   if (process.env.NODE_ENV !== "production") {
@@ -89,6 +118,12 @@ async function startServer() {
             filePath.endsWith("index.html")
           ) {
             res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          } else if (filePath.endsWith(".xlsx")) {
+            res.setHeader(
+              "Content-Type",
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            );
+            res.setHeader("X-Content-Type-Options", "nosniff");
           }
         },
       }),

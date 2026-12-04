@@ -13,13 +13,12 @@ import * as XLSX from "xlsx";
 import { mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { localStorageService } from "@/services/localStorageService";
 import {
-  EXCEL_COLUMN_WIDTHS,
-  EXCEL_STANDARD_HEADERS,
   parseCSVText,
   parseWorkbookSheets,
   type ParsedWordInput,
   type VocabType,
 } from "@/lib/excelParser";
+import { downloadStandardVocabularyTemplate } from "@/lib/excelDownload";
 
 const ExcelUpload = () => {
   const { user } = useAuth();
@@ -31,20 +30,13 @@ const ExcelUpload = () => {
   const [subject, setSubject] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const downloadTemplate = () => {
-    const rows = [
-      [...EXCEL_STANDARD_HEADERS],
-      ["Chapter 1", "hello", "안녕", "Hello world!", "həˈloʊ", "hi,greet", "goodbye", "help:돕다, helpful:도움이 되는", "noun", "기본 인사", 4, 1],
-      ["", "apple", "사과", "I ate an apple.", "ˈæp.əl", "fruit", "-", "apples:사과들", "noun", "과일 단어", 3, 2],
-      ["Chapter 2", "comprehensive", "종합적인", "A comprehensive study.", "ˌkɑːm.prɪˈhen.sɪv", "thorough,extensive", "limited", "comprehend:이해하다", "adjective", "중요 토익 단어", 5, 4],
-      ["", "ambiguous", "모호한", "An ambiguous answer.", "æmˈbɪɡ.ju.us", "vague,unclear", "clear", "ambiguity:모호함", "adjective", "", 3, 3],
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws["!cols"] = EXCEL_COLUMN_WIDTHS;
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "단어장");
-    XLSX.writeFile(wb, "단어장_템플릿.xlsx", { bookType: "xlsx" });
-    toast.success("단어장 Excel 템플릿이 다운로드되었습니다!");
+  const downloadTemplate = async () => {
+    try {
+      await downloadStandardVocabularyTemplate();
+      toast.success("단어장 Excel 템플릿이 다운로드되었습니다!");
+    } catch {
+      toast.error("Excel 템플릿 다운로드 중 오류가 발생했습니다.");
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

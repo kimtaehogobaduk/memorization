@@ -11,7 +11,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,10 +48,10 @@ import {
 import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import { getMyClonedRestrictions } from "@/services/analyticsApi";
 import {
-  EXCEL_COLUMN_WIDTHS,
   buildVocabularyExportAoa,
   type ExportableWordRow,
 } from "@/lib/excelParser";
+import { buildXlsxBytesFromAoa, downloadXlsxBytes } from "@/lib/excelDownload";
 import { isLocalVocab, loadLocalChapters } from "@/utils/localVocabHelper";
 
 interface Vocabulary {
@@ -334,11 +333,8 @@ const Vocabularies = () => {
 
       const vocab = vocabularies.find((v) => v.id === vocabId);
       const exportAoa = buildVocabularyExportAoa(sortedWords, chapterNamesById);
-      const ws = XLSX.utils.aoa_to_sheet(exportAoa);
-      ws["!cols"] = EXCEL_COLUMN_WIDTHS;
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "단어장");
-      XLSX.writeFile(wb, `${vocab?.name || "단어장"}.xlsx`, { bookType: "xlsx" });
+      const xlsxBytes = buildXlsxBytesFromAoa(exportAoa, "단어장");
+      downloadXlsxBytes(xlsxBytes, `${vocab?.name || "단어장"}.xlsx`);
 
       toast.success("Excel 파일로 내보내기가 완료되었습니다.");
     } catch (error) {

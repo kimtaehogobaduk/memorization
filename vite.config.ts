@@ -44,13 +44,13 @@ export default defineConfig(({ mode }) => {
         manifest: false,
         filename: "sw.js",
         devOptions: { enabled: false },
-        includeAssets: ["icons/favicon.png", "icons/apple-touch-icon.png"],
+        includeAssets: ["icons/favicon.png", "icons/apple-touch-icon.png", "templates/vocabulary-template.xlsx"],
         workbox: {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          globPatterns: ["**/*.{js,css,html,png,jpg,svg,webmanifest}"],
+          globPatterns: ["**/*.{js,css,html,png,jpg,svg,webmanifest,xlsx}"],
           navigateFallback: "/index.html",
-          navigateFallbackDenylist: [/^\/~oauth/, /^\/api\//],
+          navigateFallbackDenylist: [/^\/~oauth/, /^\/api\//, /^\/templates\//],
           runtimeCaching: [
             {
               urlPattern: ({ request, sameOrigin, url }) => sameOrigin && request.mode === "navigate" && !url.pathname.startsWith("/~oauth"),
