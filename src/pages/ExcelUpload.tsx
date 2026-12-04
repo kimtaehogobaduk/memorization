@@ -49,6 +49,22 @@ const ExcelUpload = () => {
         toast.error("CSV 또는 Excel 파일(.xlsx, .xls, .csv)만 업로드 가능합니다.");
       }
     }
+    e.target.value = "";
+  };
+
+  const decodeCsvFile = async (targetFile: File): Promise<string> => {
+    const bytes = new Uint8Array(await targetFile.arrayBuffer());
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder("utf-16le").decode(bytes);
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder("utf-16be").decode(bytes);
+    }
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return new TextDecoder("euc-kr").decode(bytes);
+    }
   };
 
   const parseExcel = async (targetFile: File): Promise<ParsedWordInput[]> => {
@@ -57,7 +73,7 @@ const ExcelUpload = () => {
     const sheets = workbook.SheetNames.map((sheetName) => {
       const worksheet = workbook.Sheets[sheetName];
       const rows = worksheet
-        ? (XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][])
+        ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, raw: false }) as unknown[][])
         : [];
       return { name: sheetName, rows };
     });
@@ -81,7 +97,7 @@ const ExcelUpload = () => {
       const ext = file.name.split('.').pop()?.toLowerCase();
 
       if (ext === 'csv') {
-        const text = await file.text();
+        const text = await decodeCsvFile(file);
         words = parseCSVText(text);
       } else if (ext === 'xlsx' || ext === 'xls') {
         words = await parseExcel(file);
@@ -116,54 +132,68 @@ const ExcelUpload = () => {
           description: finalDescription,
           language: finalLanguage,
           is_public: false,
+          share_code: "",
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
 
-        await mutateVocabularyData(user.id, { table: "vocabularies", operation: "insert", payload: vocabulary });
+        const vocabResult = await mutateVocabularyData(user.id, { table: "vocabularies", operation: "insert", payload: vocabulary });
 
-        for (let idx = 0; idx < chapterList.length; idx++) {
-          const ch = chapterList[idx];
+        try {
+          const chapterPayloads = chapterList.map((ch, idx) => ({
+            id: ch.id,
+            vocabulary_id: vocabId,
+            name: ch.name,
+            description: null,
+            order_index: idx,
+          }));
+          for (let i = 0; i < chapterPayloads.length; i += 200) {
+            await mutateVocabularyData(user.id, {
+              table: "chapters",
+              operation: "insert",
+              payload: chapterPayloads.slice(i, i + 200),
+            });
+          }
+
+          const wordsToInsert = words.map((w, index) => ({
+            id: crypto.randomUUID(),
+            vocabulary_id: vocabId,
+            chapter_id: chapterMap.get(w.chapterName) || chapterList[0].id,
+            word: w.word,
+            meaning: w.meaning,
+            example: w.example,
+            synonyms: w.synonyms,
+            antonyms: w.antonyms,
+            derivatives: w.derivatives && w.derivatives.length > 0 ? w.derivatives : null,
+            part_of_speech: w.part_of_speech,
+            note: w.note,
+            frequency: w.frequency,
+            difficulty: w.difficulty,
+            order_index: index,
+          }));
+
+          for (let i = 0; i < wordsToInsert.length; i += 500) {
+            await mutateVocabularyData(user.id, {
+              table: "words",
+              operation: "insert",
+              payload: wordsToInsert.slice(i, i + 500),
+            });
+          }
+        } catch (insertError) {
           await mutateVocabularyData(user.id, {
-            table: "chapters",
-            operation: "insert",
-            payload: {
-              id: ch.id,
-              vocabulary_id: vocabId,
-              name: ch.name,
-              description: null,
-              order_index: idx,
-            },
-          });
+            table: "vocabularies",
+            operation: "delete",
+            payload: {},
+            match: { id: vocabId },
+          }).catch(() => {});
+          throw insertError;
         }
 
-        const wordsToInsert = words.map((w, index) => ({
-          id: crypto.randomUUID(),
-          vocabulary_id: vocabId,
-          chapter_id: chapterMap.get(w.chapterName) || chapterList[0].id,
-          word: w.word,
-          meaning: w.meaning,
-          example: w.example,
-          pronunciation: w.pronunciation,
-          synonyms: w.synonyms,
-          antonyms: w.antonyms,
-          derivatives: w.derivatives ? JSON.stringify(w.derivatives) : null,
-          part_of_speech: w.part_of_speech,
-          note: w.note,
-          frequency: w.frequency,
-          difficulty: w.difficulty,
-          order_index: index,
-        }));
-
-        for (let i = 0; i < wordsToInsert.length; i += 500) {
-          await mutateVocabularyData(user.id, {
-            table: "words",
-            operation: "insert",
-            payload: wordsToInsert.slice(i, i + 500),
-          });
-        }
-
-        toast.success(`단어장이 생성되었습니다! (${chapterList.length}개 챕터, 총 ${words.length}개 단어)`);
+        toast.success(
+          vocabResult.offline
+            ? `기기에 저장했어요 (${chapterList.length}개 챕터, ${words.length}개 단어). 인터넷 연결 시 자동 동기화됩니다.`
+            : `단어장이 생성되었습니다! (${chapterList.length}개 챕터, 총 ${words.length}개 단어)`,
+        );
         navigate(`/vocabularies/${vocabId}`);
       } else {
         const vocab = localStorageService.saveVocabulary({
@@ -172,40 +202,45 @@ const ExcelUpload = () => {
           language: finalLanguage,
         });
 
-        const localChapterMap = new Map<string, string>();
-        const localChaptersToSave = chapterList.map((ch, idx) => {
-          const localChId = `local_ch_${crypto.randomUUID()}`;
-          localChapterMap.set(ch.name, localChId);
-          return {
-            id: localChId,
+        try {
+          const localChapterMap = new Map<string, string>();
+          const localChaptersToSave = chapterList.map((ch, idx) => {
+            const localChId = `local_ch_${crypto.randomUUID()}`;
+            localChapterMap.set(ch.name, localChId);
+            return {
+              id: localChId,
+              vocabulary_id: vocab.id,
+              name: ch.name,
+              description: null,
+              order_index: idx,
+            };
+          });
+          localStorageService.saveChapters(localChaptersToSave);
+
+          const wordsToInsert = words.map((w, index) => ({
             vocabulary_id: vocab.id,
-            name: ch.name,
-            description: null,
-            order_index: idx,
-          };
-        });
-        localStorageService.saveChapters(localChaptersToSave);
+            chapter_id: localChapterMap.get(w.chapterName) || localChaptersToSave[0]?.id || null,
+            word: w.word,
+            meaning: w.meaning,
+            example: w.example,
+            note: w.note,
+            part_of_speech: w.part_of_speech,
+            pronunciation: w.pronunciation,
+            synonyms: w.synonyms,
+            antonyms: w.antonyms,
+            frequency: w.frequency,
+            difficulty: w.difficulty,
+            derivatives: w.derivatives,
+            order_index: index,
+          }));
 
-        const wordsToInsert = words.map((w, index) => ({
-          vocabulary_id: vocab.id,
-          chapter_id: localChapterMap.get(w.chapterName) || localChaptersToSave[0]?.id || null,
-          word: w.word,
-          meaning: w.meaning,
-          example: w.example,
-          note: w.note,
-          part_of_speech: w.part_of_speech,
-          pronunciation: w.pronunciation,
-          synonyms: w.synonyms,
-          antonyms: w.antonyms,
-          frequency: w.frequency,
-          difficulty: w.difficulty,
-          derivatives: w.derivatives,
-          order_index: index,
-        }));
-
-        localStorageService.saveWords(wordsToInsert);
-        toast.success(`단어장이 생성되었습니다! (${localChaptersToSave.length}개 챕터, 총 ${words.length}개 단어)`);
-        navigate(`/vocabularies/${vocab.id}`);
+          localStorageService.saveWords(wordsToInsert);
+          toast.success(`단어장이 생성되었습니다! (${localChaptersToSave.length}개 챕터, 총 ${words.length}개 단어)`);
+          navigate(`/vocabularies/${vocab.id}`);
+        } catch (localErr) {
+          localStorageService.deleteVocabulary(vocab.id);
+          throw localErr;
+        }
       }
     } catch (error) {
       console.error("Error uploading excel file:", error);

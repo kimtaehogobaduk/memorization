@@ -20,6 +20,7 @@ import {
   resolveVocabDisplayInfo,
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
+import { filterWordsByChapters, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 
 interface AIQuestion {
   id: string;
@@ -74,7 +75,8 @@ const QuizAI = () => {
 
   const difficulty = searchParams.get("difficulty") || "중";
   const customRequest = searchParams.get("customRequest") || "";
-  const chapterId = searchParams.get("chapter");
+  const chapterIds = parseChapterIdsFromSearchParams(searchParams);
+  const chapterId = serializeChapterIds(chapterIds);
   const answerDelay = parseFloat(searchParams.get("delay") || "2");
   const idsParam = searchParams.get("ids");
   const vocabIds = (idsParam ? idsParam.split(",") : [id]).filter((v): v is string => Boolean(v));
@@ -250,7 +252,7 @@ const QuizAI = () => {
             .select("id, word, meaning, part_of_speech, example, vocabulary_id")
             .in("vocabulary_id", vocabIds)
             .limit(30);
-          if (chapterId) query = query.eq("chapter_id", chapterId);
+          if (chapterIds.length > 0) query = query.in("chapter_id", chapterIds);
           return query;
         })(),
       ]);
@@ -265,8 +267,13 @@ const QuizAI = () => {
         if (shareToken) {
           const bundle = await fetchLinkSharedVocabulary(vocabIds[0], shareToken).catch(() => null);
           if (bundle?.words?.length) {
-            words = bundle.words
-              .filter(w => !chapterId || w.chapter_id === chapterId)
+            words = filterWordsByChapters(
+              bundle.words.map((w) => ({
+                ...w,
+                chapter_id: typeof w.chapter_id === "string" ? w.chapter_id : null,
+              })),
+              chapterIds,
+            )
               .slice(0, 30)
               .map(w => ({
                 id: String(w.id ?? ""),

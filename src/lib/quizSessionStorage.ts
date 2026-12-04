@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { getOfflineVocabularyBundle } from "@/services/offlineVocabularyService";
 import { fetchLinkSharedVocabulary, getActiveShareToken } from "@/services/analyticsApi";
 import { isLocalVocab, loadLocalChapters, loadLocalVocabulary } from "@/utils/localVocabHelper";
+import { formatChapterSummary, normalizeChapterKey, parseChapterIds } from "@/lib/chapterFilter";
 
 export type QuizSessionType =
   | "multiple"
@@ -126,7 +127,7 @@ export function buildQuizScopeKey(params: {
   return [
     params.quizType,
     cleanIds.join(","),
-    params.chapterId || "all",
+    normalizeChapterKey(params.chapterId),
     retryPart,
     params.variant || "default",
   ].join("|");
@@ -197,12 +198,13 @@ export function findActiveQuizSessionForVocab(
   chapterId?: string | null,
 ): ActiveQuizSession | null {
   const all = getAllActiveQuizSessions(userId);
+  const targetChapterKey = chapterId ? normalizeChapterKey(chapterId) : null;
   return (
     all.find(
       (s) =>
         !s.isMultiVocab &&
         s.vocabId === vocabId &&
-        (!chapterId || s.chapterId === chapterId),
+        (!targetChapterKey || normalizeChapterKey(s.chapterId) === targetChapterKey),
     ) || null
   );
 }
@@ -238,11 +240,11 @@ export function clearActiveQuizSessionsForVocabAndType(
   chapterId?: string | null,
 ): void {
   const targetIds = [...vocabIds].filter(Boolean).sort().join(",");
-  const targetChapter = chapterId || null;
+  const targetChapterKey = normalizeChapterKey(chapterId);
   const remaining = readSessions(userId).filter((s) => {
     const sameType = s.quizType === quizType;
     const sameVocabs = [...s.vocabIds].filter(Boolean).sort().join(",") === targetIds;
-    const sameChapter = (s.chapterId || null) === targetChapter;
+    const sameChapter = normalizeChapterKey(s.chapterId) === targetChapterKey;
     return !(sameType && sameVocabs && sameChapter);
   });
   writeSessions(userId, remaining);
@@ -377,15 +379,15 @@ export async function resolveVocabDisplayInfo(
   }
 
   const singleId = cleanIds[0];
+  const chapterIds = parseChapterIds(chapterId);
   let vocabularyName = "단어장";
   let chapterName: string | null = null;
 
   if (isLocalVocab(singleId)) {
     const local = loadLocalVocabulary(singleId);
     if (local?.name) vocabularyName = local.name;
-    if (chapterId) {
-      const localChapter = loadLocalChapters(singleId).find((c) => c.id === chapterId);
-      if (localChapter?.name) chapterName = localChapter.name;
+    if (chapterIds.length > 0) {
+      chapterName = formatChapterSummary(loadLocalChapters(singleId), chapterIds);
     }
     return { vocabularyName, chapterName };
   }
@@ -396,25 +398,29 @@ export async function resolveVocabDisplayInfo(
       if (cached?.vocabulary?.name) {
         vocabularyName = cached.vocabulary.name;
       }
-      if (chapterId && cached?.chapters) {
-        const found = cached.chapters.find((c: { id: string; name: string }) => c.id === chapterId);
-        if (found?.name) chapterName = found.name;
+      if (chapterIds.length > 0 && Array.isArray(cached?.chapters)) {
+        chapterName = formatChapterSummary(
+          cached.chapters.map((c: { id: string; name: string }) => ({ id: c.id, name: c.name })),
+          chapterIds,
+        );
       }
     } catch {
       // Ignore cache failure
     }
   }
 
-  if (navigator.onLine && (vocabularyName === "단어장" || (chapterId && !chapterName))) {
+  if (navigator.onLine && (vocabularyName === "단어장" || (chapterIds.length > 0 && !chapterName))) {
     try {
       const [{ data: vocab }, chapterRes] = await Promise.all([
         supabase.from("vocabularies").select("name").eq("id", singleId).maybeSingle(),
-        chapterId
-          ? supabase.from("chapters").select("name").eq("id", chapterId).maybeSingle()
+        chapterIds.length > 0
+          ? supabase.from("chapters").select("id, name").in("id", chapterIds).order("order_index", { ascending: true })
           : Promise.resolve({ data: null }),
       ]);
       if (vocab?.name) vocabularyName = vocab.name;
-      if (chapterRes?.data?.name) chapterName = chapterRes.data.name;
+      if (Array.isArray(chapterRes?.data) && chapterRes.data.length > 0) {
+        chapterName = formatChapterSummary(chapterRes.data, chapterIds);
+      }
     } catch {
       // Ignore network error
     }
@@ -427,9 +433,11 @@ export async function resolveVocabDisplayInfo(
       if (bundle?.vocabulary?.name) {
         vocabularyName = String(bundle.vocabulary.name);
       }
-      if (chapterId && !chapterName && Array.isArray(bundle?.chapters)) {
-        const found = bundle.chapters.find((c) => c.id === chapterId);
-        if (found?.name) chapterName = String(found.name);
+      if (chapterIds.length > 0 && !chapterName && Array.isArray(bundle?.chapters)) {
+        chapterName = formatChapterSummary(
+          bundle.chapters.map((c) => ({ id: String(c.id ?? ""), name: String(c.name ?? "") })),
+          chapterIds,
+        );
       }
     }
   }

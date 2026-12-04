@@ -52,16 +52,25 @@ Be moderately strict: accept valid synonyms and natural Korean expressions, but 
 Respond with ONLY: {"valid": true} or {"valid": false}`;
 
     // 로컬 1차 채점: 정규화 후 완전 일치/포함이면 AI 호출 없이 정답 처리
-    const norm = (s: string) => String(s).replace(/[\s.,~!?()[\]{}'"·/]/g, "").trim();
+    const norm = (s: string) =>
+      String(s)
+        .replace(/[⁺₊﹢＋]/g, "+")
+        .replace(/[⁻₋−﹣－]/g, "-")
+        .replace(/[⁼₌＝]/g, "=")
+        .normalize("NFKC")
+        .replace(/[⁺₊﹢＋]/g, "+")
+        .replace(/[⁻₋−﹣－]/g, "-")
+        .replace(/[⁼₌＝]/g, "=")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}+=-]/gu, "")
+        .trim();
     const ua = norm(userAnswer);
     const cm = norm(correctMeaning || "");
-    if (ua.length > 0 && cm.length > 0) {
-      const parts = cm.split(/[,;]/).map(norm).filter(Boolean);
-      if (ua === cm || parts.includes(ua)) {
-        return new Response(JSON.stringify({ valid: true }), {
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
-      }
+    const parts = String(correctMeaning || "").split(/[,;/]/).map(norm).filter(Boolean);
+    if (ua.length > 0 && cm.length > 0 && (ua === cm || parts.includes(ua))) {
+      return new Response(JSON.stringify({ valid: true }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     const MODELS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct-0905"];

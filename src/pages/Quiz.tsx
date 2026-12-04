@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { Header } from "@/components/layout/Header";
@@ -10,18 +10,25 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
-import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal, Star } from "lucide-react";
+import { Brain, CheckSquare, Edit3, Grid3x3, Printer, Sparkles, PenLine, RotateCcw, Save, SlidersHorizontal, Star, Layers } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { isLocalVocab, loadLocalWords, loadLocalVocabulary, loadLocalChapters, getLocalSettings } from "@/utils/localVocabHelper";
-import { getOfflineChapter, getOfflineVocabularyBundle, getOfflineWords, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import { getOfflineVocabularyBundle, getOfflineWords, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { exportQuizTestPaper } from "@/lib/quizTestPaper";
 import { QUIZ_ENCOURAGEMENT_MESSAGES, pickInitialMessageIndex } from "@/lib/studyMessages";
 import { ResumeQuizBanner } from "@/components/ResumeQuizBanner";
 import { clearActiveQuizSessionsForVocabAndType } from "@/lib/quizSessionStorage";
 import { studyNotes } from "@/lib/studyNotes";
+import {
+  filterWordsByChapters,
+  formatChapterSummary,
+  normalizeChapterKey,
+  parseChapterIdsFromSearchParams,
+  serializeChapterIds,
+} from "@/lib/chapterFilter";
 import {
   fetchLinkSharedVocabulary,
   getActiveShareToken,
@@ -45,13 +52,17 @@ import {
 
 const Quiz = () => {
   const { id } = useParams<{ id: string }>();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, loading: authLoading } = useAuth();
   const online = useOnlineStatus();
   const navigate = useNavigate();
   const [vocabularyName, setVocabularyName] = useState("");
-  const [chapterName, setChapterName] = useState("");
-  const [wordCount, setWordCount] = useState(0);
+  const [chapters, setChapters] = useState<Array<{ id: string; name: string; order_index?: number }>>([]);
+  const [allWordsMeta, setAllWordsMeta] = useState<Array<{ id: string; chapter_id: string | null }>>([]);
+  const [favTempCount, setFavTempCount] = useState(0);
+  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>(() =>
+    parseChapterIdsFromSearchParams(searchParams),
+  );
 
   // Quiz settings
   const [quizType, setQuizType] = useState<"multiple" | "writing" | "matching" | "random" | "ai" | "sentence">("multiple");
@@ -77,8 +88,64 @@ const Quiz = () => {
     pickInitialMessageIndex(QUIZ_ENCOURAGEMENT_MESSAGES.length, "quiz_encouragement_idx"),
   );
 
-  const chapterId = searchParams.get("chapter");
   const favoritesOnly = searchParams.get("favoritesOnly") === "true";
+
+  const urlChapterKey = normalizeChapterKey(parseChapterIdsFromSearchParams(searchParams));
+  useEffect(() => {
+    const fromUrl = parseChapterIdsFromSearchParams(searchParams);
+    setSelectedChapterIds((prev) =>
+      normalizeChapterKey(prev) === normalizeChapterKey(fromUrl) ? prev : fromUrl,
+    );
+  }, [urlChapterKey, searchParams]);
+
+  const orderedSelectedChapterIds = useMemo(() => {
+    if (chapters.length === 0) return selectedChapterIds;
+    return chapters.filter((ch) => selectedChapterIds.includes(ch.id)).map((ch) => ch.id);
+  }, [chapters, selectedChapterIds]);
+
+  const chapterParam = useMemo(
+    () => serializeChapterIds(orderedSelectedChapterIds),
+    [orderedSelectedChapterIds],
+  );
+
+  const chapterName = useMemo(
+    () => formatChapterSummary(chapters, orderedSelectedChapterIds) || "",
+    [chapters, orderedSelectedChapterIds],
+  );
+
+  const chapterWordCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of allWordsMeta) {
+      if (w.chapter_id) {
+        counts.set(w.chapter_id, (counts.get(w.chapter_id) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [allWordsMeta]);
+
+  const favoriteIdSet = useMemo(
+    () => (favoritesOnly && id && id !== "favorites" ? studyNotes.getFavoriteIdsForVocabularies([id]) : null),
+    [favoritesOnly, id],
+  );
+
+  const wordCount = useMemo(() => {
+    if (id === "favorites") return favTempCount;
+    let scoped = orderedSelectedChapterIds.length > 0
+      ? filterWordsByChapters(allWordsMeta, orderedSelectedChapterIds)
+      : allWordsMeta;
+    if (favoriteIdSet) {
+      scoped = scoped.filter((w) => favoriteIdSet.has(w.id));
+    }
+    return scoped.length;
+  }, [id, favTempCount, allWordsMeta, orderedSelectedChapterIds, favoriteIdSet]);
+
+  useEffect(() => {
+    setQuestionCount((prev) => {
+      if (prev === "") return prev;
+      if (wordCount <= 0) return "";
+      return Math.min(prev, wordCount);
+    });
+  }, [wordCount]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -122,7 +189,7 @@ const Quiz = () => {
     if (id && !authLoading) {
       initializeQuizPage();
     }
-  }, [id, chapterId, favoritesOnly, authLoading]);
+  }, [id, favoritesOnly, authLoading, user?.id]);
 
   const fetchUserAnswerDelay = async (): Promise<number> => {
     if (!user) {
@@ -145,13 +212,52 @@ const Quiz = () => {
     return 2;
   };
 
+  const updateSelectedChapters = (nextIds: string[]) => {
+    const ordered = chapters.length > 0
+      ? chapters.filter((ch) => nextIds.includes(ch.id)).map((ch) => ch.id)
+      : Array.from(new Set(nextIds));
+    setSelectedChapterIds(ordered);
+    const serialized = serializeChapterIds(ordered);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("chapters");
+      if (serialized) {
+        next.set("chapter", serialized);
+      } else {
+        next.delete("chapter");
+      }
+      return next;
+    }, { replace: true });
+  };
+
+  const toggleChapterSelection = (chId: string) => {
+    const exists = orderedSelectedChapterIds.includes(chId);
+    const nextIds = exists
+      ? orderedSelectedChapterIds.filter((cid) => cid !== chId)
+      : [...orderedSelectedChapterIds, chId];
+    updateSelectedChapters(nextIds);
+  };
+
+  const computeScopedWordCount = (
+    wordsList: Array<{ id: string; chapter_id: string | null }>,
+    chapterIdsScope: string[],
+    favSet: Set<string> | null,
+  ) => {
+    let scoped = chapterIdsScope.length > 0 ? filterWordsByChapters(wordsList, chapterIdsScope) : wordsList;
+    if (favSet) {
+      scoped = scoped.filter((w) => favSet.has(w.id));
+    }
+    return scoped.length;
+  };
+
   const initializeQuizPage = async () => {
     const userDelay = await fetchUserAnswerDelay();
     setAnswerDelay([userDelay]);
+    const initialChapterIds = parseChapterIdsFromSearchParams(searchParams);
 
     try {
       if (id === "favorites") {
-        let favWords: any[] = [];
+        let favWords: Array<{ id?: string }> = [];
         try {
           const tempRaw = localStorage.getItem("temp_quiz_words");
           favWords = tempRaw ? JSON.parse(tempRaw) : [];
@@ -162,7 +268,9 @@ const Quiz = () => {
           favWords = studyNotes.getFavorites();
         }
         setVocabularyName("즐겨찾기 단어 모음");
-        setWordCount(favWords.length);
+        setChapters([]);
+        setAllWordsMeta([]);
+        setFavTempCount(favWords.length);
         setIsSharedVocab(false);
         setIsOwner(false);
         setCanExportPaper(true);
@@ -173,20 +281,15 @@ const Quiz = () => {
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
-        if (chapterId) {
-          const localChapters = loadLocalChapters(id!);
-          const found = localChapters.find((c) => c.id === chapterId);
-          if (found) setChapterName(found.name);
-        } else {
-          setChapterName("");
-        }
-        const words = loadLocalWords(id!);
-        const count = words.filter(
-          (w) =>
-            (!chapterId || w.chapter_id === chapterId) &&
-            (!favoritesOnly || studyNotes.isFavorite(w.id, id)),
-        ).length;
-        setWordCount(count);
+        const localChapters = loadLocalChapters(id!)
+          .map((c) => ({ id: c.id, name: c.name, order_index: c.order_index }))
+          .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0));
+        setChapters(localChapters);
+        const wordsMeta = loadLocalWords(id!).map((w) => ({
+          id: w.id,
+          chapter_id: w.chapter_id ?? null,
+        }));
+        setAllWordsMeta(wordsMeta);
         setIsSharedVocab(false);
         setIsOwner(false);
         setCanExportPaper(vocab?.share_restriction !== "restricted_copy");
@@ -199,17 +302,23 @@ const Quiz = () => {
         const cached = await getOfflineVocabularyBundle(user.id, id);
         if (!cached) return false;
         setVocabularyName(cached.vocabulary.name);
-        if (chapterId) {
-          const chapter = await getOfflineChapter(user.id, chapterId);
-          if (chapter) setChapterName(chapter.name);
-        }
-        const words = await getOfflineWords(user.id, [id]);
+        const offlineChapters = Array.isArray(cached.chapters)
+          ? [...cached.chapters]
+              .map((c) => ({ id: c.id, name: c.name, order_index: c.order_index }))
+              .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+          : [];
+        setChapters(offlineChapters);
+        const offlineWords = await getOfflineWords(user.id, [id]);
+        const wordsMeta = offlineWords.map((w) => ({
+          id: w.id,
+          chapter_id: w.chapter_id ?? null,
+        }));
+        setAllWordsMeta(wordsMeta);
         const favIds = favoritesOnly ? studyNotes.getFavoriteIdsForVocabularies([id]) : null;
-        const count = words.filter(word =>
-          (!chapterId || word.chapter_id === chapterId) &&
-          (!favIds || favIds.has(word.id))
-        ).length;
-        setWordCount(count);
+        const validChapterIds = offlineChapters
+          .filter((c) => initialChapterIds.includes(c.id))
+          .map((c) => c.id);
+        const count = computeScopedWordCount(wordsMeta, validChapterIds, favIds);
         const shared = Boolean(cached.vocabulary.is_public);
         setIsSharedVocab(shared);
         const offlineOwnerMatch = cached.vocabulary.user_id === user.id;
@@ -251,43 +360,35 @@ const Quiz = () => {
         setExistingCoverImageUrl(vocab.cover_image_url ?? null);
         setIsOwner(Boolean(user?.id && vocab.user_id === user.id));
 
-        if (chapterId) {
-          const { data: chapter } = await supabase
+        const [{ data: chaptersData }, { data: wordsMetaData }] = await Promise.all([
+          supabase
             .from("chapters")
-            .select("name")
-            .eq("id", chapterId)
-            .single();
-
-          if (chapter) {
-            setChapterName(chapter.name);
-          }
-        }
-
-        let totalWords = 0;
-        if (favoritesOnly && id) {
-          const favIds = Array.from(studyNotes.getFavoriteIdsForVocabularies([id]));
-          if (favIds.length > 0) {
-            const { count } = await supabase
-              .from("words")
-              .select("id", { count: "exact", head: true })
-              .eq("vocabulary_id", id)
-              .in("id", favIds);
-            totalWords = count || favIds.length;
-          }
-        } else {
-          const query = supabase
+            .select("id, name, order_index")
+            .eq("vocabulary_id", id)
+            .order("order_index", { ascending: true }),
+          supabase
             .from("words")
-            .select("id", { count: "exact", head: true })
-            .eq("vocabulary_id", id);
+            .select("id, chapter_id")
+            .eq("vocabulary_id", id),
+        ]);
 
-          if (chapterId) {
-            query.eq("chapter_id", chapterId);
-          }
+        const loadedChapters = (chaptersData || []).map((c) => ({
+          id: c.id,
+          name: c.name,
+          order_index: c.order_index ?? 0,
+        }));
+        const loadedWordsMeta = (wordsMetaData || []).map((w) => ({
+          id: w.id,
+          chapter_id: w.chapter_id ?? null,
+        }));
+        setChapters(loadedChapters);
+        setAllWordsMeta(loadedWordsMeta);
 
-          const { count } = await query;
-          totalWords = count || 0;
-        }
-        setWordCount(totalWords);
+        const favIds = favoritesOnly && id ? studyNotes.getFavoriteIdsForVocabularies([id]) : null;
+        const validChapterIds = loadedChapters
+          .filter((c) => initialChapterIds.includes(c.id))
+          .map((c) => c.id);
+        const totalWords = computeScopedWordCount(loadedWordsMeta, validChapterIds, favIds);
 
         let shared = Boolean(vocab.is_public);
         if (!shared && user && id) {
@@ -334,15 +435,27 @@ const Quiz = () => {
           setVocabularyName(String(sharedVocab.name || "단어장"));
           setExistingCoverImageUrl((sharedVocab.cover_image_url as string | null) ?? null);
           setIsOwner(Boolean(user?.id && sharedVocab.user_id === user.id));
-          if (chapterId) {
-            const foundCh = bundle.chapters.find((c) => c.id === chapterId);
-            if (foundCh?.name) setChapterName(String(foundCh.name));
-          }
+
+          const sharedChapters = (bundle.chapters || [])
+            .map((c) => ({
+              id: String(c.id),
+              name: String(c.name || ""),
+              order_index: typeof c.order_index === "number" ? c.order_index : 0,
+            }))
+            .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0));
+          const sharedWordsMeta = (bundle.words || []).map((w) => ({
+            id: String(w.id ?? ""),
+            chapter_id: w.chapter_id ? String(w.chapter_id) : null,
+          }));
+          setChapters(sharedChapters);
+          setAllWordsMeta(sharedWordsMeta);
+
           const favIds = favoritesOnly ? studyNotes.getFavoriteIdsForVocabularies([id]) : null;
-          const totalWords = bundle.words.filter(
-            (w) => (!chapterId || w.chapter_id === chapterId) && (!favIds || favIds.has(String(w.id ?? ""))),
-          ).length;
-          setWordCount(totalWords);
+          const validChapterIds = sharedChapters
+            .filter((c) => initialChapterIds.includes(c.id))
+            .map((c) => c.id);
+          const totalWords = computeScopedWordCount(sharedWordsMeta, validChapterIds, favIds);
+
           setIsSharedVocab(true);
           setCanExportPaper(bundle.sharePermission === "full");
           const parsedCreator = parseSharedQuizDefaults(sharedVocab.cover_image_url as string | null);
@@ -362,8 +475,14 @@ const Quiz = () => {
         const cached = await getOfflineVocabularyBundle(user.id, id);
         if (cached) {
           setVocabularyName(cached.vocabulary.name);
+          const offlineChapters = Array.isArray(cached.chapters)
+            ? [...cached.chapters]
+                .map((c) => ({ id: c.id, name: c.name, order_index: c.order_index }))
+                .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+            : [];
+          setChapters(offlineChapters);
           const words = await getOfflineWords(user.id, [id]);
-          setWordCount(chapterId ? words.filter(word => word.chapter_id === chapterId).length : words.length);
+          setAllWordsMeta(words.map((w) => ({ id: w.id, chapter_id: w.chapter_id ?? null })));
           return;
         }
       }
@@ -414,7 +533,7 @@ const Quiz = () => {
     }
     return exportQuizTestPaper({
       id,
-      chapterId,
+      chapterId: chapterParam,
       userId: user?.id,
       vocabularyName,
       chapterName,
@@ -433,7 +552,7 @@ const Quiz = () => {
       return;
     }
     if (id) {
-      clearActiveQuizSessionsForVocabAndType(user?.id, quizType, [id], chapterId);
+      clearActiveQuizSessionsForVocabAndType(user?.id, quizType, [id], chapterParam);
     }
     if (isSharedVocab && id) {
       const current = getCurrentQuizSettings();
@@ -450,8 +569,8 @@ const Quiz = () => {
       delay: answerDelay[0].toString(),
     });
 
-    if (chapterId) {
-      params.append("chapter", chapterId);
+    if (chapterParam) {
+      params.append("chapter", chapterParam);
     }
 
     if (favoritesOnly) {
@@ -534,7 +653,7 @@ const Quiz = () => {
       <Header
         title={chapterName ? `${chapterName} 퀴즈` : "퀴즈"}
         showBack
-        onBack={() => navigate(`/vocabularies/${id}`)}
+        onBack={() => navigate(`/vocabularies/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`)}
       />
 
       {/* Junsuk study encouragement */}
@@ -579,6 +698,55 @@ const Quiz = () => {
           </CardHeader>
         </Card>
 
+        {chapters.length > 0 && id !== "favorites" && !favoritesOnly && (
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-primary" />
+                  출제 범위 (챕터 선택)
+                </CardTitle>
+                <span className="text-xs text-muted-foreground">
+                  {orderedSelectedChapterIds.length === 0
+                    ? `전체 (${allWordsMeta.length}개 단어)`
+                    : `${orderedSelectedChapterIds.length}개 챕터 선택됨 (${wordCount}개 단어)`}
+                </span>
+              </div>
+              <CardDescription>
+                특정 챕터만 고르거나 여러 챕터를 묶어서 시험 볼 수 있습니다.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={orderedSelectedChapterIds.length === 0 ? "default" : "outline"}
+                  onClick={() => updateSelectedChapters([])}
+                >
+                  전체 ({allWordsMeta.length})
+                </Button>
+                {chapters.map((ch) => {
+                  const count = chapterWordCounts.get(ch.id) || 0;
+                  const checked = orderedSelectedChapterIds.includes(ch.id);
+                  return (
+                    <Button
+                      key={ch.id}
+                      type="button"
+                      size="sm"
+                      variant={checked ? "default" : "outline"}
+                      onClick={() => toggleChapterSelection(ch.id)}
+                    >
+                      {checked && <CheckSquare className="w-3.5 h-3.5 mr-1.5" />}
+                      {ch.name} ({count})
+                    </Button>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         {favoritesOnly && (
           <Card className="border-yellow-500/40 bg-yellow-500/5">
             <CardContent className="p-4 flex items-center justify-between gap-3">
@@ -589,7 +757,7 @@ const Quiz = () => {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => navigate(`/quiz/${id}${chapterId ? `?chapter=${chapterId}` : ""}`, { replace: true })}
+                onClick={() => navigate(`/quiz/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`, { replace: true })}
               >
                 전체 단어로 변경
               </Button>
@@ -597,7 +765,7 @@ const Quiz = () => {
           </Card>
         )}
 
-        <ResumeQuizBanner userId={user?.id} vocabId={id} chapterId={chapterId} />
+        <ResumeQuizBanner userId={user?.id} vocabId={id} chapterId={chapterParam} />
 
         {isSharedVocab && (creatorDefaults || isOwner) && (
           <Card className="border-primary/30 bg-primary/5">

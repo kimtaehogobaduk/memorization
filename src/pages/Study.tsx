@@ -9,10 +9,11 @@ import { Check, X, Eye, EyeOff, FileText, Volume2, ChevronLeft, ChevronRight, Ch
 import { motion, AnimatePresence } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { isLocalVocab, loadLocalWords, loadLocalVocabulary, getLocalSettings } from "@/utils/localVocabHelper";
+import { isLocalVocab, loadLocalWords, loadLocalVocabulary, loadLocalChapters, getLocalSettings } from "@/utils/localVocabHelper";
 import { getOfflineVocabularyBundle, getOfflineWords, getOfflineProgress, mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { studyNotes } from "@/lib/studyNotes";
 import { fetchLinkSharedVocabulary, getActiveShareToken, storeActiveShareToken } from "@/services/analyticsApi";
+import { filterWordsByChapters, formatChapterSummary, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 
 interface Word {
   id: string;
@@ -39,10 +40,12 @@ const Study = () => {
   const [flipped, setFlipped] = useState(false);
   const [loading, setLoading] = useState(true);
   const [vocabularyName, setVocabularyName] = useState("");
+  const [chapterLabel, setChapterLabel] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("word-only");
 
   const isRandom = searchParams.get("random") === "true";
-  const chapterId = searchParams.get("chapter");
+  const chapterIds = parseChapterIdsFromSearchParams(searchParams);
+  const chapterParam = serializeChapterIds(chapterIds);
   const favoritesOnly = searchParams.get("favoritesOnly") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",").filter(Boolean) || [];
 
@@ -50,7 +53,7 @@ const Study = () => {
     if (id && !authLoading) {
       loadWords();
     }
-  }, [id, authLoading, favoritesOnly, chapterId]);
+  }, [id, authLoading, favoritesOnly, chapterParam]);
 
   const loadWords = async () => {
     try {
@@ -67,10 +70,8 @@ const Study = () => {
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
-        let wordsData = loadLocalWords(id!);
-        if (chapterId) {
-          wordsData = wordsData.filter(w => w.chapter_id === chapterId);
-        }
+        setChapterLabel(chapterIds.length > 0 ? formatChapterSummary(loadLocalChapters(id!), chapterIds) : null);
+        let wordsData = filterWordsByChapters(loadLocalWords(id!), chapterIds);
         if (favoriteIdSet) {
           wordsData = wordsData.filter(w => favoriteIdSet.has(w.id));
         }
@@ -86,9 +87,15 @@ const Study = () => {
 
       if (user && !navigator.onLine) {
         const cached = await getOfflineVocabularyBundle(user.id, id!);
-        if (cached) setVocabularyName(cached.vocabulary.name);
-        let wordsData = await getOfflineWords(user.id, [id!]);
-        if (chapterId) wordsData = wordsData.filter(word => word.chapter_id === chapterId);
+        if (cached) {
+          setVocabularyName(cached.vocabulary.name);
+          setChapterLabel(
+            chapterIds.length > 0 && Array.isArray(cached.chapters)
+              ? formatChapterSummary(cached.chapters, chapterIds)
+              : null,
+          );
+        }
+        let wordsData = filterWordsByChapters(await getOfflineWords(user.id, [id!]), chapterIds);
         if (favoriteIdSet) wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
         if (incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
         if (isRandom && incorrectIds.length === 0) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
@@ -117,23 +124,41 @@ const Study = () => {
           .select("id, word, meaning, example, synonyms, antonyms, frequency, difficulty, derivatives, part_of_speech")
           .eq("vocabulary_id", id);
 
-        if (chapterId) {
-          query = query.eq("chapter_id", chapterId);
+        if (chapterIds.length > 0) {
+          query = query.in("chapter_id", chapterIds);
         }
 
         if (incorrectIds.length > 0) {
           query = query.in("id", incorrectIds);
         }
 
-        const { data, error } = await query.order("order_index", { ascending: true });
-        if (error) throw error;
-        wordsData = data || [];
+        const [wordsRes, chaptersRes] = await Promise.all([
+          query.order("order_index", { ascending: true }),
+          chapterIds.length > 0
+            ? supabase.from("chapters").select("id, name").in("id", chapterIds).order("order_index", { ascending: true })
+            : Promise.resolve({ data: null }),
+        ]);
+        if (wordsRes.error) throw wordsRes.error;
+        wordsData = wordsRes.data || [];
+        setChapterLabel(
+          chapterIds.length > 0 && Array.isArray(chaptersRes?.data)
+            ? formatChapterSummary(chaptersRes.data, chapterIds)
+            : null,
+        );
       } else if (activeShareToken && id) {
         const bundle = await fetchLinkSharedVocabulary(id, activeShareToken);
         if (bundle) {
           setVocabularyName(String(bundle.vocabulary?.name || "단어장"));
-          wordsData = (bundle.words as any[])
-            .filter(w => (!chapterId || w.chapter_id === chapterId) && (incorrectIds.length === 0 || incorrectIds.includes(w.id)));
+          setChapterLabel(
+            chapterIds.length > 0 && Array.isArray(bundle.chapters)
+              ? formatChapterSummary(
+                  bundle.chapters.map((c) => ({ id: String(c.id ?? ""), name: String(c.name ?? "") })),
+                  chapterIds,
+                )
+              : null,
+          );
+          wordsData = filterWordsByChapters(bundle.words as any[], chapterIds)
+            .filter(w => incorrectIds.length === 0 || incorrectIds.includes(w.id));
         }
       }
 
@@ -177,11 +202,15 @@ const Study = () => {
         const cached = await getOfflineVocabularyBundle(user.id, id!);
         if (cached) {
           setVocabularyName(cached.vocabulary.name);
-          let wordsData = cached.words;
+          setChapterLabel(
+            chapterIds.length > 0 && Array.isArray(cached.chapters)
+              ? formatChapterSummary(cached.chapters, chapterIds)
+              : null,
+          );
+          let wordsData = filterWordsByChapters(cached.words, chapterIds);
           const favoriteIdSet = favoritesOnly
             ? studyNotes.getFavoriteIdsForVocabularies([id])
             : null;
-          if (chapterId) wordsData = wordsData.filter(word => word.chapter_id === chapterId);
           if (favoriteIdSet) wordsData = wordsData.filter(word => favoriteIdSet.has(word.id));
           if (incorrectIds.length > 0) wordsData = wordsData.filter(word => incorrectIds.includes(word.id));
           if (isRandom && incorrectIds.length === 0) wordsData = [...wordsData].sort(() => Math.random() - 0.5);
@@ -258,7 +287,7 @@ const Study = () => {
       setCurrentIndex(currentIndex + 1);
     } else {
       toast.success("학습 완료!");
-      navigate(`/vocabularies/${id}`);
+      navigate(`/vocabularies/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`);
     }
   };
 
@@ -348,7 +377,7 @@ const Study = () => {
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center">
           <p className="mb-4">학습할 단어가 없습니다.</p>
-          <Button onClick={() => navigate(`/vocabularies/${id}`)}>
+          <Button onClick={() => navigate(`/vocabularies/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`)}>
             돌아가기
           </Button>
         </div>
@@ -488,7 +517,11 @@ const Study = () => {
         />
       </div>
       
-      <Header title={vocabularyName} showBack onBack={() => navigate(`/vocabularies/${id}`)} />
+      <Header
+        title={chapterLabel ? `${vocabularyName} · ${chapterLabel}` : vocabularyName}
+        showBack
+        onBack={() => navigate(`/vocabularies/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`)}
+      />
       
       <div className="max-w-screen-xl mx-auto px-4 py-6">
         <div className="mb-6">

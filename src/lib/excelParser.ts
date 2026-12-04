@@ -84,6 +84,120 @@ const optionalCell = (val: unknown): string | null => {
   return cleaned.length > 0 ? cleaned : null;
 };
 
+type ColumnField =
+  | "chapter"
+  | "word"
+  | "meaning"
+  | "example"
+  | "pronunciation"
+  | "synonyms"
+  | "antonyms"
+  | "derivatives"
+  | "partOfSpeech"
+  | "note"
+  | "frequency"
+  | "difficulty";
+
+const matchHeaderField = (rawHeader: unknown): ColumnField | null => {
+  const h = cleanCell(rawHeader).toLowerCase().replace(/\s+/g, " ");
+  if (!h) return null;
+
+  if (h.includes("품사") || h.includes("part of speech") || h.includes("part_of_speech") || h === "pos") {
+    return "partOfSpeech";
+  }
+  if (
+    h.includes("챕터") ||
+    h.includes("단원") ||
+    h.includes("chapter") ||
+    h.includes("unit") ||
+    h.includes("lesson") ||
+    h.includes("섹션") ||
+    h === "section" ||
+    h === "day" ||
+    h === "part" ||
+    h === "과"
+  ) {
+    return "chapter";
+  }
+  if (
+    h.includes("단어") ||
+    h.includes("어휘") ||
+    h.includes("표제어") ||
+    h.includes("질문") ||
+    h.includes("문제") ||
+    h.includes("항목") ||
+    h.includes("빈칸") ||
+    h.includes("word") ||
+    h.includes("question") ||
+    h.includes("term") ||
+    h === "front"
+  ) {
+    return "word";
+  }
+  if (
+    h.includes("뜻") ||
+    h.includes("의미") ||
+    h.includes("meaning") ||
+    h.includes("정답") ||
+    h.includes("답변") ||
+    h === "답" ||
+    h.includes("해설") ||
+    h.includes("풀이") ||
+    h.includes("answer") ||
+    h.includes("definition") ||
+    h === "back"
+  ) {
+    return "meaning";
+  }
+  if (h.includes("예문") || h.includes("example") || h.includes("문장") || h.includes("sentence")) {
+    return "example";
+  }
+  if (h.includes("발음") || h.includes("pronunciation") || h.includes("phonetic") || h === "ipa") {
+    return "pronunciation";
+  }
+  if (h.includes("유의어") || h.includes("동의어") || h.includes("유사어") || h.includes("synonym")) {
+    return "synonyms";
+  }
+  if (h.includes("반의어") || h.includes("반대어") || h.includes("antonym")) {
+    return "antonyms";
+  }
+  if (h.includes("파생어") || h.includes("derivative")) {
+    return "derivatives";
+  }
+  if (
+    h.includes("메모") ||
+    h.includes("note") ||
+    h.includes("설명") ||
+    h.includes("비고") ||
+    h.includes("memo") ||
+    h.includes("comment") ||
+    h.includes("참고")
+  ) {
+    return "note";
+  }
+  if (h.includes("빈도") || h.includes("frequency") || h === "freq") {
+    return "frequency";
+  }
+  if (h.includes("난이도") || h.includes("difficulty") || h === "level") {
+    return "difficulty";
+  }
+  return null;
+};
+
+const extractHeaderColMap = (row: unknown[]): Partial<Record<ColumnField, number>> => {
+  const mapped: Partial<Record<ColumnField, number>> = {};
+  row.forEach((cell, idx) => {
+    const field = matchHeaderField(cell);
+    if (field && mapped[field] === undefined) {
+      mapped[field] = idx;
+    }
+  });
+  return mapped;
+};
+
+const getCellAt = (row: unknown[], colIdx: number): unknown =>
+  colIdx >= 0 && colIdx < row.length ? row[colIdx] : undefined;
+
 /** Parses Excel/CSV rows into normalized word records with downward chapter inheritance. */
 export function parseWorkbookOrCsvData(
   rows: unknown[][],
@@ -91,56 +205,97 @@ export function parseWorkbookOrCsvData(
 ): ParsedWordInput[] {
   if (!Array.isArray(rows) || rows.length === 0) return [];
 
-  const firstRow = Array.isArray(rows[0]) ? rows[0] : [];
-  const headers = firstRow.map((h) => cleanCell(h).toLowerCase());
-  const hasHeader = headers.some(
-    (h) =>
-      h.includes("단어") ||
-      h.includes("word") ||
-      h.includes("뜻") ||
-      h.includes("meaning") ||
-      h.includes("챕터") ||
-      h.includes("chapter") ||
-      h.includes("단원") ||
-      h.includes("질문") ||
-      h.includes("정답"),
-  );
+  let headerRowIndex = -1;
+  let detectedMap: Partial<Record<ColumnField, number>> = {};
+  let nonEmptyChecked = 0;
 
-  if (hasHeader && rows.length < 2) return [];
+  for (let i = 0; i < rows.length && nonEmptyChecked < 5; i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || !row.some((c) => cleanCell(c).length > 0)) continue;
+    nonEmptyChecked++;
+    const candidate = extractHeaderColMap(row);
+    const matchCount = Object.keys(candidate).length;
+    if (matchCount >= 2 && (candidate.word !== undefined || candidate.meaning !== undefined)) {
+      headerRowIndex = i;
+      detectedMap = candidate;
+      break;
+    }
+  }
 
-  const colMap = {
-    chapter: 0,
-    word: 1,
-    meaning: 2,
-    example: 3,
-    pronunciation: 4,
-    synonyms: 5,
-    antonyms: 6,
-    derivatives: 7,
-    partOfSpeech: 8,
-    note: 9,
-    frequency: 10,
-    difficulty: 11,
+  // Handle single-column header row (e.g. ["단어"] followed by words)
+  if (headerRowIndex === -1) {
+    const firstNonEmptyIdx = rows.findIndex(
+      (r) => Array.isArray(r) && r.some((c) => cleanCell(c).length > 0),
+    );
+    if (firstNonEmptyIdx !== -1) {
+      const nonEmptyCells = rows[firstNonEmptyIdx].filter((c) => cleanCell(c).length > 0);
+      if (nonEmptyCells.length === 1) {
+        const exact = cleanCell(nonEmptyCells[0]).toLowerCase();
+        if (["단어", "word", "질문", "question", "term"].includes(exact)) {
+          headerRowIndex = firstNonEmptyIdx;
+          detectedMap = extractHeaderColMap(rows[firstNonEmptyIdx]);
+        }
+      }
+    }
+  }
+
+  const hasHeader = headerRowIndex !== -1;
+  if (hasHeader && headerRowIndex >= rows.length - 1) return [];
+
+  const colMap: Record<ColumnField, number> = {
+    chapter: -1,
+    word: -1,
+    meaning: -1,
+    example: -1,
+    pronunciation: -1,
+    synonyms: -1,
+    antonyms: -1,
+    derivatives: -1,
+    partOfSpeech: -1,
+    note: -1,
+    frequency: -1,
+    difficulty: -1,
   };
 
   if (hasHeader) {
-    headers.forEach((h, idx) => {
-      if (h.includes("챕터") || h.includes("chapter") || h.includes("단원")) colMap.chapter = idx;
-      else if (h.includes("단어") || h.includes("word") || h.includes("질문") || h.includes("항목")) colMap.word = idx;
-      else if (h.includes("뜻") || h.includes("meaning") || h.includes("정답") || h.includes("풀이")) colMap.meaning = idx;
-      else if (h.includes("예문") || h.includes("example") || h.includes("문장")) colMap.example = idx;
-      else if (h.includes("발음") || h.includes("pronunciation")) colMap.pronunciation = idx;
-      else if (h.includes("유의어") || h.includes("synonym")) colMap.synonyms = idx;
-      else if (h.includes("반의어") || h.includes("antonym")) colMap.antonyms = idx;
-      else if (h.includes("파생어") || h.includes("derivative")) colMap.derivatives = idx;
-      else if (h.includes("품사") || h.includes("part")) colMap.partOfSpeech = idx;
-      else if (h.includes("메모") || h.includes("note") || h.includes("설명")) colMap.note = idx;
-      else if (h.includes("빈도") || h.includes("frequency")) colMap.frequency = idx;
-      else if (h.includes("난이도") || h.includes("difficulty")) colMap.difficulty = idx;
+    (Object.keys(detectedMap) as ColumnField[]).forEach((field) => {
+      const idx = detectedMap[field];
+      if (typeof idx === "number") colMap[field] = idx;
     });
+  } else {
+    let maxColIndex = -1;
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      for (let c = row.length - 1; c >= 0; c--) {
+        if (cleanCell(row[c]).length > 0) {
+          if (c > maxColIndex) maxColIndex = c;
+          break;
+        }
+      }
+    }
+
+    if (maxColIndex <= 1) {
+      // Headerless 1-2 column sheet: [word, meaning]
+      colMap.word = 0;
+      colMap.meaning = maxColIndex === 1 ? 1 : -1;
+    } else {
+      // Headerless 3+ column sheet: assume standard 12-column order starting with chapter
+      colMap.chapter = 0;
+      colMap.word = 1;
+      colMap.meaning = 2;
+      colMap.example = 3;
+      colMap.pronunciation = 4;
+      colMap.synonyms = 5;
+      colMap.antonyms = 6;
+      colMap.derivatives = 7;
+      colMap.partOfSpeech = 8;
+      colMap.note = 9;
+      colMap.frequency = 10;
+      colMap.difficulty = 11;
+    }
   }
 
-  const startIndex = hasHeader ? 1 : 0;
+  const startIndex = hasHeader ? headerRowIndex + 1 : 0;
   const parsedWords: ParsedWordInput[] = [];
   const fallbackChapter = cleanCell(options?.defaultChapter) || "Chapter 1";
   let currentChapter = fallbackChapter;
@@ -149,9 +304,9 @@ export function parseWorkbookOrCsvData(
     const row = rows[i];
     if (!Array.isArray(row) || row.length === 0) continue;
 
-    const rawChapter = cleanCell(row[colMap.chapter]);
-    const wordText = cleanCell(row[colMap.word]);
-    const meaningText = cleanCell(row[colMap.meaning]);
+    const rawChapter = cleanCell(getCellAt(row, colMap.chapter));
+    const wordText = cleanCell(getCellAt(row, colMap.word));
+    const meaningText = cleanCell(getCellAt(row, colMap.meaning));
 
     if (!wordText && !meaningText) continue;
 
@@ -160,7 +315,7 @@ export function parseWorkbookOrCsvData(
     }
 
     let derivativesVal: Array<{ word: string; meaning: string }> | null = null;
-    const rawDerivatives = cleanCell(row[colMap.derivatives]);
+    const rawDerivatives = cleanCell(getCellAt(row, colMap.derivatives));
     if (rawDerivatives) {
       try {
         if (rawDerivatives.startsWith("[") || rawDerivatives.startsWith("{")) {
@@ -197,8 +352,8 @@ export function parseWorkbookOrCsvData(
       }
     }
 
-    const freqRaw = cleanCell(row[colMap.frequency]);
-    const diffRaw = cleanCell(row[colMap.difficulty]);
+    const freqRaw = cleanCell(getCellAt(row, colMap.frequency));
+    const diffRaw = cleanCell(getCellAt(row, colMap.difficulty));
     const freqNum = freqRaw ? Number(freqRaw) : NaN;
     const diffNum = diffRaw ? Number(diffRaw) : NaN;
 
@@ -206,13 +361,13 @@ export function parseWorkbookOrCsvData(
       chapterName: currentChapter || fallbackChapter,
       word: wordText || meaningText,
       meaning: meaningText || wordText,
-      example: optionalCell(row[colMap.example]),
-      pronunciation: optionalCell(row[colMap.pronunciation]),
-      synonyms: optionalCell(row[colMap.synonyms]),
-      antonyms: optionalCell(row[colMap.antonyms]),
+      example: optionalCell(getCellAt(row, colMap.example)),
+      pronunciation: optionalCell(getCellAt(row, colMap.pronunciation)),
+      synonyms: optionalCell(getCellAt(row, colMap.synonyms)),
+      antonyms: optionalCell(getCellAt(row, colMap.antonyms)),
       derivatives: derivativesVal,
-      part_of_speech: optionalCell(row[colMap.partOfSpeech]),
-      note: optionalCell(row[colMap.note]),
+      part_of_speech: optionalCell(getCellAt(row, colMap.partOfSpeech)),
+      note: optionalCell(getCellAt(row, colMap.note)),
       frequency: Number.isFinite(freqNum) && freqNum >= 1 && freqNum <= 5 ? Math.round(freqNum) : 0,
       difficulty: Number.isFinite(diffNum) && diffNum >= 1 && diffNum <= 5 ? Math.round(diffNum) : 0,
     });
@@ -331,9 +486,45 @@ export function splitCsvRow(line: string): string[] {
   return cells;
 }
 
-export function parseCSVText(text: string): ParsedWordInput[] {
+/** Parses full RFC-4180 CSV text into rows, preserving quoted commas, escaped quotes, and multiline cells. */
+export function parseCsvRows(text: string): string[][] {
   const cleanText = text.replace(/^\uFEFF/, "").split("\0").join("");
-  const lines = cleanText.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const rows = lines.map((line) => splitCsvRow(line));
-  return parseWorkbookOrCsvData(rows);
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    if (ch === '"') {
+      if (inQuotes && cleanText[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      row.push(cell.trim());
+      cell = "";
+    } else if ((ch === "\n" || ch === "\r") && !inQuotes) {
+      if (ch === "\r" && cleanText[i + 1] === "\n") i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+
+  return rows;
+}
+
+export function parseCSVText(text: string): ParsedWordInput[] {
+  return parseWorkbookOrCsvData(parseCsvRows(text));
 }

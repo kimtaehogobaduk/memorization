@@ -21,6 +21,7 @@ import {
   resolveVocabDisplayInfo,
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
+import { filterWordsByChapters, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 
 interface Word { id: string; word: string; meaning: string; vocabulary_id?: string | null; }
 
@@ -49,7 +50,8 @@ const QuizSentence = () => {
   });
 
   const isRandom = searchParams.get("random") === "true";
-  const chapterId = searchParams.get("chapter");
+  const chapterIds = parseChapterIdsFromSearchParams(searchParams);
+  const chapterId = serializeChapterIds(chapterIds);
   const isRetry = searchParams.get("retry") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
   const idsParam = searchParams.get("ids");
@@ -182,12 +184,15 @@ const QuizSentence = () => {
       if (hasLocal) {
         for (const vid of vocabIds) {
           if (vid && isLocalVocab(vid)) {
-            wordsData.push(...loadLocalWords(vid).map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: vid })));
+            wordsData.push(
+              ...filterWordsByChapters(loadLocalWords(vid), chapterIds)
+                .map(w => ({ id: w.id, word: w.word, meaning: w.meaning, vocabulary_id: vid })),
+            );
           }
         }
       } else {
         let q = supabase.from("words").select("id, word, meaning, vocabulary_id").in("vocabulary_id", vocabIds).order("order_index", { ascending: true }).order("created_at", { ascending: true }).limit(10000);
-        if (chapterId) q = q.eq("chapter_id", chapterId);
+        if (chapterIds.length > 0) q = q.in("chapter_id", chapterIds);
         if (isRetry && incorrectIds.length > 0) q = q.in("id", incorrectIds);
         const { data, error } = await q;
         if (error) throw error;
@@ -198,8 +203,13 @@ const QuizSentence = () => {
           if (shareToken) {
             const bundle = await fetchLinkSharedVocabulary(vocabIds[0], shareToken).catch(() => null);
             if (bundle?.words?.length) {
-              wordsData = bundle.words
-                .filter(w => !chapterId || w.chapter_id === chapterId)
+              wordsData = filterWordsByChapters(
+                bundle.words.map((w) => ({
+                  ...w,
+                  chapter_id: typeof w.chapter_id === "string" ? w.chapter_id : null,
+                })),
+                chapterIds,
+              )
                 .map(w => ({
                   id: String(w.id ?? ""),
                   word: String(w.word ?? ""),

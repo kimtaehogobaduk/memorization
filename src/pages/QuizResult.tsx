@@ -33,7 +33,10 @@ const QuizResult = () => {
   const [allFavorited, setAllFavorited] = useState(false);
 
   const idsParam = searchParams.get("ids");
-  const backToVocabUrl = id ? `/vocabularies/${id}` : "/vocabularies";
+  const chapterParam = searchParams.get("chapter");
+  const backToVocabUrl = id
+    ? `/vocabularies/${id}${chapterParam ? `?chapter=${chapterParam}` : ""}`
+    : "/vocabularies";
 
   useEffect(() => {
     const scoreParam = parseInt(searchParams.get("score") || "0");

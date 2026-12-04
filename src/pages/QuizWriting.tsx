@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { apiValidateMeaning } from "@/services/api";
 import { getLocalSettings } from "@/utils/localVocabHelper";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
-import { normalizeAnswer as normalizeText, answersMatch } from "@/lib/answerMatching";
+import { answersMatch, meaningMatches } from "@/lib/answerMatching";
 import { studyNotes } from "@/lib/studyNotes";
 import {
   buildQuizScopeKey,
@@ -23,6 +23,7 @@ import {
   resolveVocabDisplayInfo,
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
+import { filterWordsByChapters, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 
 interface Word {
   id: string;
@@ -60,7 +61,7 @@ const QuizWriting = () => {
 
   const isRandom = searchParams.get("random") === "true";
   const answerDelay = parseFloat(searchParams.get("delay") || "2");
-  const chapterId = searchParams.get("chapter");
+  const chapterId = serializeChapterIds(parseChapterIdsFromSearchParams(searchParams));
   const isRetry = searchParams.get("retry") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
   const idsParam = searchParams.get("ids");
@@ -277,17 +278,13 @@ const QuizWriting = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      let wordsData: Word[] = loadedWords.map(word => ({
+      const filteredLoaded = filterWordsByChapters(loadedWords, chapterId);
+      let wordsData: Word[] = filteredLoaded.map(word => ({
         id: word.id,
         word: word.word,
         meaning: word.meaning,
         vocabulary_id: word.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
       }));
-
-      if (chapterId) {
-        const chapterIds = new Set(loadedWords.filter(word => word.chapter_id === chapterId).map(word => word.id));
-        wordsData = wordsData.filter(word => chapterIds.has(word.id));
-      }
       if (favoritesOnly) {
         const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
         wordsData = wordsData.filter(word => favIds.has(word.id));
@@ -326,16 +323,8 @@ const QuizWriting = () => {
   };
 
   // Check if user's meaning answer matches any part of the stored meaning
-  const checkMeaningLocally = (userAns: string, correctMeaning: string): boolean => {
-    const normalized = normalizeText(userAns);
-    if (!normalized) return false;
-
-    // Split stored meaning by common delimiters
-    const meanings = correctMeaning.split(/[,;/]/).map(m => normalizeText(m));
-    
-    // Check if user answer matches any meaning part
-    return meanings.some(m => m && (m === normalized || m.includes(normalized) || normalized.includes(m)));
-  };
+  const checkMeaningLocally = (userAns: string, correctMeaning: string): boolean =>
+    meaningMatches(userAns, correctMeaning);
 
   // AI-based validation for meaning answers
   const validateMeaningWithAI = async (word: string, userAns: string, correctMeaning: string): Promise<boolean> => {

@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2, Eye, Monitor, Clock, User, FolderPlus, Lock, LogIn, ShieldAlert, Settings2, ShieldCheck } from "lucide-react";
+import { Edit, FileText, Brain, Play, Volume2, Star, Plus, Trash2, ArrowRightLeft, CheckSquare, X, Pencil, Printer, RotateCw, Link2, Eye, Monitor, Clock, User, FolderPlus, Lock, LogIn, ShieldAlert, Settings2, ShieldCheck, Layers } from "lucide-react";
 import { PrintWordList } from "@/components/PrintWordList";
 import { ShareSettingsCard } from "@/components/ShareSettingsCard";
 import { motion } from "framer-motion";
@@ -19,6 +19,7 @@ import { studyNotes, STUDY_FAVORITES_CHANGED_EVENT, type FavoriteWord } from "@/
 import { WordManager } from "@/components/WordManager";
 import { InstallAppButton } from "@/components/InstallAppButton";
 import { cacheVocabularyBundle, getOfflineVocabularyBundle, mutateVocabularyData } from "@/services/offlineVocabularyService";
+import { filterWordsByChapters, formatChapterSummary, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 import {
   fetchLinkSharedVocabularyDetailed,
   formatKstTimestamp,
@@ -82,6 +83,8 @@ const VocabularyDetail = () => {
   const [words, setWords] = useState<Word[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
+  const [multiChapterMode, setMultiChapterMode] = useState<boolean>(false);
+  const [selectedChapters, setSelectedChapters] = useState<string[]>([]);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState<boolean>(false);
   const [dictionaryWord, setDictionaryWord] = useState<string | null>(null);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
@@ -137,6 +140,8 @@ const VocabularyDetail = () => {
     }, { replace: true });
     if (!words.some((w) => w.id === targetId)) return;
     setSelectedChapter(null);
+    setMultiChapterMode(false);
+    setSelectedChapters([]);
     setShowFavoritesOnly(false);
     setHighlightWordId(targetId);
     const scrollTimer = window.setTimeout(() => {
@@ -152,9 +157,39 @@ const VocabularyDetail = () => {
   useEffect(() => {
     if (searchParams.get("favorites") === "true" || searchParams.get("tab") === "favorites") {
       setSelectedChapter(null);
+      setMultiChapterMode(false);
+      setSelectedChapters([]);
       setShowFavoritesOnly(true);
     }
   }, [searchParams]);
+
+  const appliedInitialChapterForVocabRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading || !id || chapters.length === 0) return;
+    if (appliedInitialChapterForVocabRef.current === id) return;
+    appliedInitialChapterForVocabRef.current = id;
+    if (
+      searchParams.get("word") ||
+      searchParams.get("favorites") === "true" ||
+      searchParams.get("tab") === "favorites"
+    ) {
+      return;
+    }
+    const validIds = parseChapterIdsFromSearchParams(searchParams).filter((cid) =>
+      chapters.some((ch) => ch.id === cid),
+    );
+    if (validIds.length === 1) {
+      setMultiChapterMode(false);
+      setSelectedChapter(validIds[0]);
+      setSelectedChapters([]);
+      setShowFavoritesOnly(false);
+    } else if (validIds.length > 1) {
+      setMultiChapterMode(true);
+      setSelectedChapter(null);
+      setSelectedChapters(validIds);
+      setShowFavoritesOnly(false);
+    }
+  }, [loading, id, chapters, searchParams]);
 
   useEffect(() => {
     const shareTokenParam = searchParams.get("shareToken");
@@ -485,10 +520,41 @@ const VocabularyDetail = () => {
     return [...matchedWords, ...fallbackWords];
   }, [words, favoriteIds, vocabFavorites]);
 
+  const activeChapterIds = useMemo(() => {
+    if (showFavoritesOnly) return [];
+    if (multiChapterMode) {
+      return chapters.filter((ch) => selectedChapters.includes(ch.id)).map((ch) => ch.id);
+    }
+    return selectedChapter ? [selectedChapter] : [];
+  }, [showFavoritesOnly, multiChapterMode, chapters, selectedChapters, selectedChapter]);
+
+  const activeChapterParam = useMemo(
+    () => serializeChapterIds(activeChapterIds),
+    [activeChapterIds],
+  );
+
+  const activeChapterSummary = useMemo(
+    () => formatChapterSummary(chapters, activeChapterIds),
+    [chapters, activeChapterIds],
+  );
+
+  const chapterWordCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of words) {
+      if (w.chapter_id) {
+        counts.set(w.chapter_id, (counts.get(w.chapter_id) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [words]);
+
   const filteredWords = useMemo(() => {
     if (showFavoritesOnly) return vocabFavoriteWords;
-    return selectedChapter ? words.filter(w => w.chapter_id === selectedChapter) : words;
-  }, [showFavoritesOnly, vocabFavoriteWords, selectedChapter, words]);
+    if (multiChapterMode) {
+      return selectedChapters.length > 0 ? filterWordsByChapters(words, selectedChapters) : words;
+    }
+    return selectedChapter ? words.filter((w) => w.chapter_id === selectedChapter) : words;
+  }, [showFavoritesOnly, vocabFavoriteWords, multiChapterMode, selectedChapters, selectedChapter, words]);
 
   const loadCachedVocabulary = async () => {
     if (!user || !id) return false;
@@ -805,6 +871,7 @@ const VocabularyDetail = () => {
     if (isLocalVocab(id)) {
       localStorageService.deleteChapter(chapterId);
       if (selectedChapter === chapterId) setSelectedChapter(null);
+      setSelectedChapters(prev => prev.filter(cid => cid !== chapterId));
       await loadVocabulary();
       toast.success("챕터가 삭제되었습니다");
       return;
@@ -815,6 +882,7 @@ const VocabularyDetail = () => {
       await mutateVocabularyData(user.id, { table: "chapters", operation: "delete", payload: {}, match: { id: chapterId } });
     }
     if (selectedChapter === chapterId) setSelectedChapter(null);
+    setSelectedChapters(prev => prev.filter(cid => cid !== chapterId));
     await loadVocabulary();
     await syncShareLinkIfActive(id);
     toast.success("챕터가 삭제되었습니다");
@@ -955,17 +1023,62 @@ const VocabularyDetail = () => {
         {vocabulary.description && <Card className="mb-6"><CardContent className="p-4"><p className="text-muted-foreground">{vocabulary.description}</p></CardContent></Card>}
         <div className="flex gap-3 mb-4">
           <Button
-            variant={!selectedChapter && !showFavoritesOnly ? "default" : "outline"}
+            variant={!selectedChapter && !multiChapterMode && !showFavoritesOnly ? "default" : "outline"}
             className="flex-1"
             onClick={() => {
               setSelectedChapter(null);
+              setMultiChapterMode(false);
+              setSelectedChapters([]);
               setShowFavoritesOnly(false);
             }}
           >
             <FileText className="w-4 h-4 mr-2" />All List
           </Button>
-          <Button variant="outline" className="flex-1" onClick={() => navigate(`/quiz/${id}`)}><Brain className="w-4 h-4 mr-2" />All Quiz</Button>
-          <Button className="flex-1 bg-primary" onClick={() => navigate(`/study/${id}`)}><Play className="w-4 h-4 mr-2" />All Play</Button>
+          <Button
+            variant="outline"
+            className="flex-1"
+            disabled={showFavoritesOnly ? vocabFavoriteWords.length === 0 : Boolean(activeChapterParam) && filteredWords.length === 0}
+            onClick={() => {
+              if (showFavoritesOnly) {
+                navigate(`/quiz/${id}?favoritesOnly=true`);
+              } else if (activeChapterParam) {
+                navigate(`/quiz/${id}?chapter=${activeChapterParam}`);
+              } else {
+                navigate(`/quiz/${id}`);
+              }
+            }}
+          >
+            <Brain className="w-4 h-4 mr-2" />
+            {showFavoritesOnly
+              ? "즐겨찾기 Quiz"
+              : activeChapterIds.length > 1
+                ? `선택 퀴즈 (${activeChapterIds.length})`
+                : activeChapterIds.length === 1
+                  ? "챕터 퀴즈"
+                  : "All Quiz"}
+          </Button>
+          <Button
+            className="flex-1 bg-primary"
+            disabled={showFavoritesOnly ? vocabFavoriteWords.length === 0 : Boolean(activeChapterParam) && filteredWords.length === 0}
+            onClick={() => {
+              if (showFavoritesOnly) {
+                navigate(`/study/${id}?favoritesOnly=true`);
+              } else if (activeChapterParam) {
+                navigate(`/study/${id}?chapter=${activeChapterParam}`);
+              } else {
+                navigate(`/study/${id}`);
+              }
+            }}
+          >
+            <Play className="w-4 h-4 mr-2" />
+            {showFavoritesOnly
+              ? "즐겨찾기 Play"
+              : activeChapterIds.length > 1
+                ? `선택 Play (${activeChapterIds.length})`
+                : activeChapterIds.length === 1
+                  ? "챕터 Play"
+                  : "All Play"}
+          </Button>
         </div>
 
         {/* Favorites & chapter filter tabs */}
@@ -975,6 +1088,8 @@ const VocabularyDetail = () => {
             variant={showFavoritesOnly ? "default" : "outline"}
             onClick={() => {
               setSelectedChapter(null);
+              setMultiChapterMode(false);
+              setSelectedChapters([]);
               setShowFavoritesOnly((prev) => !prev);
             }}
             className="whitespace-nowrap shrink-0"
@@ -982,52 +1097,166 @@ const VocabularyDetail = () => {
             <Star className={`w-3.5 h-3.5 mr-1.5 ${showFavoritesOnly ? "fill-current" : vocabFavoriteWords.length > 0 ? "fill-yellow-500 text-yellow-500" : ""}`} />
             즐겨찾기 ({vocabFavoriteWords.length})
           </Button>
-          {chapters.map(ch => (
-            <div key={ch.id} className="flex items-center gap-1 shrink-0">
-              {editingChapterId === ch.id ? (
-                <div className="flex items-center gap-1">
-                  <Input
-                    value={editingChapterName}
-                    onChange={e => setEditingChapterName(e.target.value)}
-                    className="h-8 w-32 text-sm"
-                    onKeyDown={e => { if (e.key === "Enter") renameChapter(ch.id); if (e.key === "Escape") setEditingChapterId(null); }}
-                    autoFocus
-                  />
-                  <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => renameChapter(ch.id)}>
-                    <CheckSquare className="w-3.5 h-3.5" />
-                  </Button>
-                  <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setEditingChapterId(null)}>
-                    <X className="w-3.5 h-3.5" />
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex items-center">
-                  <Button
-                    size="sm"
-                    variant={!showFavoritesOnly && selectedChapter === ch.id ? "default" : "outline"}
-                    onClick={() => {
-                      setShowFavoritesOnly(false);
-                      setSelectedChapter(ch.id);
-                    }}
-                    className="whitespace-nowrap"
-                  >
-                    {ch.name}
-                  </Button>
-                  {canEdit && !showFavoritesOnly && selectedChapter === ch.id && (
-                    <div className="flex ml-1">
-                      <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => { setEditingChapterId(ch.id); setEditingChapterName(ch.name); }}>
-                        <Pencil className="w-3 h-3" />
-                      </Button>
-                      <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" onClick={() => { if (confirm("이 챕터를 삭제하시겠습니까?")) deleteChapter(ch.id); }}>
-                        <Trash2 className="w-3 h-3" />
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
+          {chapters.length > 1 && (
+            <Button
+              size="sm"
+              variant={multiChapterMode && !showFavoritesOnly ? "secondary" : "outline"}
+              onClick={() => {
+                setShowFavoritesOnly(false);
+                if (multiChapterMode) {
+                  setMultiChapterMode(false);
+                  if (selectedChapters.length === 1) {
+                    setSelectedChapter(selectedChapters[0]);
+                  } else {
+                    setSelectedChapter(null);
+                  }
+                  setSelectedChapters([]);
+                } else {
+                  setMultiChapterMode(true);
+                  setSelectedChapters(selectedChapter ? [selectedChapter] : []);
+                  setSelectedChapter(null);
+                }
+              }}
+              className="whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3.5 h-3.5 mr-1.5" />
+              {multiChapterMode ? "단일 선택" : "여러 챕터 선택"}
+            </Button>
+          )}
+          {chapters.map(ch => {
+            const count = chapterWordCounts.get(ch.id) || 0;
+            const isSelectedSingle = !showFavoritesOnly && !multiChapterMode && selectedChapter === ch.id;
+            const isSelectedMulti = !showFavoritesOnly && multiChapterMode && selectedChapters.includes(ch.id);
+            return (
+              <div key={ch.id} className="flex items-center gap-1 shrink-0">
+                {editingChapterId === ch.id ? (
+                  <div className="flex items-center gap-1">
+                    <Input
+                      value={editingChapterName}
+                      onChange={e => setEditingChapterName(e.target.value)}
+                      className="h-8 w-32 text-sm"
+                      onKeyDown={e => { if (e.key === "Enter") renameChapter(ch.id); if (e.key === "Escape") setEditingChapterId(null); }}
+                      autoFocus
+                    />
+                    <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => renameChapter(ch.id)}>
+                      <CheckSquare className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setEditingChapterId(null)}>
+                      <X className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex items-center">
+                    <Button
+                      size="sm"
+                      variant={isSelectedSingle || isSelectedMulti ? "default" : "outline"}
+                      onClick={() => {
+                        setShowFavoritesOnly(false);
+                        if (multiChapterMode) {
+                          setSelectedChapters((prev) =>
+                            prev.includes(ch.id) ? prev.filter((cid) => cid !== ch.id) : [...prev, ch.id],
+                          );
+                        } else {
+                          setSelectedChapter((prev) => (prev === ch.id ? null : ch.id));
+                        }
+                      }}
+                      className="whitespace-nowrap"
+                    >
+                      {multiChapterMode && isSelectedMulti && <CheckSquare className="w-3.5 h-3.5 mr-1.5" />}
+                      {ch.name} ({count})
+                    </Button>
+                    {canEdit && isSelectedSingle && (
+                      <div className="flex ml-1">
+                        <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => { setEditingChapterId(ch.id); setEditingChapterName(ch.name); }}>
+                          <Pencil className="w-3 h-3" />
+                        </Button>
+                        <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive" onClick={() => { if (confirm("이 챕터를 삭제하시겠습니까?")) deleteChapter(ch.id); }}>
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
+
+        {!showFavoritesOnly && !multiChapterMode && selectedChapter && (
+          <div className="flex flex-wrap gap-2 mb-4 p-3 rounded-lg border border-primary/30 bg-primary/5 items-center justify-between">
+            <span className="text-sm font-medium">
+              {activeChapterSummary || "선택된 챕터"} ({filteredWords.length}개 단어)
+            </span>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={filteredWords.length === 0}
+                onClick={() => navigate(`/study/${id}?chapter=${selectedChapter}`)}
+              >
+                <Play className="w-3.5 h-3.5 mr-1" />이 챕터 학습
+              </Button>
+              <Button
+                size="sm"
+                disabled={filteredWords.length === 0}
+                onClick={() => navigate(`/quiz/${id}?chapter=${selectedChapter}`)}
+              >
+                <Brain className="w-3.5 h-3.5 mr-1" />이 챕터 퀴즈
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!showFavoritesOnly && multiChapterMode && (
+          <div className="flex flex-wrap gap-2 mb-4 p-3 rounded-lg border border-primary/30 bg-primary/5 items-center justify-between">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">
+                {activeChapterIds.length > 0
+                  ? `${activeChapterSummary} (${activeChapterIds.length}개 챕터 · ${filteredWords.length}개 단어)`
+                  : "묶어서 학습/퀴즈 볼 챕터를 선택하세요"}
+              </span>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setSelectedChapters(chapters.map((c) => c.id))}
+                >
+                  전체 선택
+                </Button>
+                {selectedChapters.length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setSelectedChapters([])}
+                  >
+                    선택 해제
+                  </Button>
+                )}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!activeChapterParam || filteredWords.length === 0}
+                onClick={() => activeChapterParam && navigate(`/study/${id}?chapter=${activeChapterParam}`)}
+              >
+                <Play className="w-3.5 h-3.5 mr-1" />선택 챕터 학습
+              </Button>
+              <Button
+                size="sm"
+                disabled={!activeChapterParam || filteredWords.length === 0}
+                onClick={() => activeChapterParam && navigate(`/quiz/${id}?chapter=${activeChapterParam}`)}
+              >
+                <Brain className="w-3.5 h-3.5 mr-1" />선택 챕터 퀴즈
+              </Button>
+            </div>
+          </div>
+        )}
 
         {showFavoritesOnly && vocabFavoriteWords.length > 0 && (
           <div className="flex flex-wrap gap-2 mb-4 p-3 rounded-lg border border-yellow-500/30 bg-yellow-500/5 items-center justify-between">
@@ -1173,9 +1402,7 @@ const VocabularyDetail = () => {
             <h3 className="text-sm font-semibold text-muted-foreground">
               {showFavoritesOnly
                 ? "즐겨찾기 단어"
-                : selectedChapter
-                  ? chapters.find(c => c.id === selectedChapter)?.name || "챕터 단어"
-                  : "전체 단어"} ({filteredWords.length})
+                : activeChapterSummary || "전체 단어"} ({filteredWords.length})
             </h3>
             {canEdit && !showFavoritesOnly && <Button size="sm" variant="outline" onClick={() => setShowAddWord(true)}><Plus className="w-4 h-4 mr-1" />추가</Button>}
           </div>
@@ -1265,7 +1492,10 @@ const VocabularyDetail = () => {
             <Input value={newMeaning} onChange={e => setNewMeaning(e.target.value)} placeholder="뜻" />
             <Button onClick={async () => {
               if (!newWord.trim() || !newMeaning.trim()) return;
-              const targetChapter = selectedChapter || (chapters.length > 0 ? chapters[0].id : null);
+              const targetChapter =
+                selectedChapter ||
+                (multiChapterMode && selectedChapters.length === 1 ? selectedChapters[0] : null) ||
+                (chapters.length > 0 ? chapters[0].id : null);
               if (isLocalVocab(id)) {
                 localStorageService.saveWords([{ vocabulary_id: id!, chapter_id: targetChapter, word: newWord.trim(), meaning: newMeaning.trim(), example: "", note: "", part_of_speech: "", order_index: words.length } as any]);
                 setWords(loadLocalWords(id!) as any);
@@ -1319,8 +1549,8 @@ const VocabularyDetail = () => {
           vocabulary.name +
           (showFavoritesOnly
             ? " - 즐겨찾기"
-            : selectedChapter
-              ? " - " + (chapters.find(c => c.id === selectedChapter)?.name || "")
+            : activeChapterSummary
+              ? " - " + activeChapterSummary
               : "")
         }
       />

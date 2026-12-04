@@ -208,4 +208,105 @@ assert.equal(staticParsed[1].chapterName, "Chapter 1");
 assert.equal(staticParsed[2].chapterName, "Chapter 2");
 assert.equal(staticParsed[3].chapterName, "Chapter 2");
 
-console.log("ALL EXCEL TEMPLATE, MULTI-SHEET, EXPORT & ROUND-TRIP ASSERTIONS PASSED");
+// 6. 2-column Excel WITH header [단어, 뜻] must NOT treat col 0 (word) as chapter
+const twoColHeaderWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(
+  twoColHeaderWb,
+  XLSX.utils.aoa_to_sheet([
+    ["단어", "뜻"],
+    ["apple", "사과"],
+    ["banana", "바나나"],
+  ]),
+  "Sheet1",
+);
+const twoColHeaderBuf = XLSX.write(twoColHeaderWb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+const twoColHeaderRead = XLSX.read(twoColHeaderBuf, { type: "buffer" });
+const twoColHeaderParsed = parseWorkbookSheets(
+  twoColHeaderRead.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(twoColHeaderRead.Sheets[name], { header: 1, raw: false }) as unknown[][],
+  })),
+);
+assert.equal(twoColHeaderParsed.length, 2);
+assert.equal(twoColHeaderParsed[0].chapterName, "Chapter 1");
+assert.equal(twoColHeaderParsed[0].word, "apple");
+assert.equal(twoColHeaderParsed[0].meaning, "사과");
+assert.equal(twoColHeaderParsed[1].chapterName, "Chapter 1");
+assert.equal(twoColHeaderParsed[1].word, "banana");
+assert.equal(twoColHeaderParsed[1].meaning, "바나나");
+
+// 7. Headerless 2-column Excel [["1919", "3·1 운동"], ["korea", "한국"]]
+const headerlessTwoColParsed = parseWorkbookOrCsvData([
+  [1919, "3·1 운동"],
+  ["korea", "한국"],
+]);
+assert.equal(headerlessTwoColParsed.length, 2);
+assert.equal(headerlessTwoColParsed[0].chapterName, "Chapter 1");
+assert.equal(headerlessTwoColParsed[0].word, "1919");
+assert.equal(headerlessTwoColParsed[0].meaning, "3·1 운동");
+assert.equal(headerlessTwoColParsed[1].chapterName, "Chapter 1");
+assert.equal(headerlessTwoColParsed[1].word, "korea");
+
+// 8. Shifted / subset headers + title banner row + leading empty rows + extra unrecognized columns
+const shiftedRows: unknown[][] = [
+  ["2026 수능 영단어 특강"],
+  [],
+  ["번호", "품사", "단어", "뜻", "메모", "기타"],
+  [1, "adj", "resilient", "회복력 있는", "핵심", "ignore_me"],
+  [2, "noun", "candor", "솔직함", "", "ignore_2"],
+];
+const shiftedParsed = parseWorkbookOrCsvData(shiftedRows);
+assert.equal(shiftedParsed.length, 2);
+assert.equal(shiftedParsed[0].chapterName, "Chapter 1");
+assert.equal(shiftedParsed[0].part_of_speech, "adj");
+assert.equal(shiftedParsed[0].word, "resilient");
+assert.equal(shiftedParsed[0].meaning, "회복력 있는");
+assert.equal(shiftedParsed[0].note, "핵심");
+assert.equal(shiftedParsed[1].part_of_speech, "noun");
+assert.equal(shiftedParsed[1].word, "candor");
+
+// 9. Merged Chapter cells in real .xlsx worksheet + SheetJS raw:false reading
+const mergedWs = XLSX.utils.aoa_to_sheet([
+  ["챕터", "단어", "뜻", "빈도"],
+  ["Day 1", "lucid", "명쾌한", 4],
+  ["", "cogent", "설득력 있는", 5],
+]);
+mergedWs["!merges"] = [{ s: { r: 1, c: 0 }, e: { r: 2, c: 0 } }];
+const mergedWb = XLSX.utils.book_new();
+XLSX.utils.book_append_sheet(mergedWb, mergedWs, "Sheet1");
+const mergedBuf = XLSX.write(mergedWb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+const mergedRead = XLSX.read(mergedBuf, { type: "buffer" });
+const mergedParsed = parseWorkbookSheets(
+  mergedRead.SheetNames.map((name) => ({
+    name,
+    rows: XLSX.utils.sheet_to_json(mergedRead.Sheets[name], { header: 1, raw: false }) as unknown[][],
+  })),
+);
+assert.equal(mergedParsed.length, 2);
+assert.equal(mergedParsed[0].chapterName, "Day 1");
+assert.equal(mergedParsed[0].frequency, 4);
+assert.equal(mergedParsed[1].chapterName, "Day 1");
+assert.equal(mergedParsed[1].frequency, 5);
+
+// 10. Multiline quoted CSV field handling
+const multilineCsv = `단어,뜻,예문
+"perseverance","인내","Line 1
+Line 2"
+`;
+const multilineParsed = parseCSVText(multilineCsv);
+assert.equal(multilineParsed.length, 1);
+assert.equal(multilineParsed[0].chapterName, "Chapter 1");
+assert.equal(multilineParsed[0].word, "perseverance");
+assert.equal(multilineParsed[0].example, "Line 1\nLine 2");
+
+// 11. Verify ExcelUpload.tsx does not send unsupported columns (like pronunciation) to Supabase words table
+const excelUploadSource = fs.readFileSync(path.resolve("src/pages/ExcelUpload.tsx"), "utf8");
+const supabaseWordsBlockMatch = excelUploadSource.match(/const wordsToInsert = words\.map\(\(w, index\) => \(\{[\s\S]*?\}\)\);/);
+assert.ok(supabaseWordsBlockMatch, "ExcelUpload.tsx cloud wordsToInsert mapping must exist");
+assert.equal(
+  supabaseWordsBlockMatch[0].includes("pronunciation"),
+  false,
+  "Supabase words table has no pronunciation column and must not include it in cloud insert payload",
+);
+
+console.log("ALL EXCEL TEMPLATE, MULTI-SHEET, HEADER/HEADERLESS, MERGE, CSV & SCHEMA ASSERTIONS PASSED");

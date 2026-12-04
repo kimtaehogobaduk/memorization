@@ -18,6 +18,7 @@ import {
   saveActiveQuizSession,
 } from "@/lib/quizSessionStorage";
 import { studyNotes } from "@/lib/studyNotes";
+import { filterWordsByChapters, parseChapterIdsFromSearchParams, serializeChapterIds } from "@/lib/chapterFilter";
 
 interface Word {
   id: string;
@@ -75,7 +76,7 @@ const QuizMatching = () => {
   });
 
   const isRandom = searchParams.get("random") === "true";
-  const chapterId = searchParams.get("chapter");
+  const chapterId = serializeChapterIds(parseChapterIdsFromSearchParams(searchParams));
   const wordsPerPage = 6;
   const isRetry = searchParams.get("retry") === "true";
   const incorrectIds = searchParams.get("incorrectIds")?.split(",") || [];
@@ -302,16 +303,13 @@ const QuizMatching = () => {
       ]);
       vocabDisplayRef.current = displayInfo;
 
-      let wordsData: Word[] = loadedWords.map(word => ({
+      const filteredLoaded = filterWordsByChapters(loadedWords, chapterId);
+      let wordsData: Word[] = filteredLoaded.map(word => ({
         id: word.id,
         word: word.word,
         meaning: word.meaning,
         vocabulary_id: word.vocabulary_id ?? (vocabIds.length === 1 ? vocabIds[0] : null),
       }));
-      if (chapterId) {
-        const chapterIds = new Set(loadedWords.filter(word => word.chapter_id === chapterId).map(word => word.id));
-        wordsData = wordsData.filter(word => chapterIds.has(word.id));
-      }
       if (favoritesOnly) {
         const favIds = studyNotes.getFavoriteIdsForVocabularies(vocabIds);
         wordsData = wordsData.filter(word => favIds.has(word.id));

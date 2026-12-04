@@ -2,6 +2,7 @@ import { toast } from "sonner";
 import { apiGenerateAIQuiz } from "@/services/api";
 import { loadWordsWithOffline } from "@/services/offlineVocabularyService";
 import { AI_TEST_PAPER_STYLES, TEST_PAPER_STYLES } from "@/lib/quizTestPaperStyles";
+import { filterWordsByChapters } from "@/lib/chapterFilter";
 
 export interface QuizTestPaperOptions {
   id?: string;
@@ -37,8 +38,7 @@ export const exportQuizTestPaper = async ({
       let words: { id: string; word: string; meaning: string; part_of_speech: string | null }[] = [];
 
       const loadedWords = await loadWordsWithOffline(userId, [id]);
-      words = loadedWords
-        .filter(word => !chapterId || word.chapter_id === chapterId)
+      words = filterWordsByChapters(loadedWords, chapterId)
         .map(word => ({
           id: word.id,
           word: word.word,
