@@ -77,7 +77,7 @@ const Statistics = () => {
                     // Store favorites as temporary quiz words in localStorage
                     const quizWords = favorites.map(f => ({ id: f.id, word: f.word, meaning: f.meaning }));
                     localStorage.setItem("temp_quiz_words", JSON.stringify(quizWords));
-                    navigate("/quiz/favorites?type=meaning-to-word&random=true");
+                    navigate("/quiz/favorites/multiple?type=meaning-to-word&random=true");
                   }}>
                     <Brain className="w-4 h-4 mr-2" />빠른 퀴즈
                   </Button>

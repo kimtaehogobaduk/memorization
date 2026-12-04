@@ -12,23 +12,7 @@ import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { mutateVocabularyData } from "@/services/offlineVocabularyService";
 import { localStorageService } from "@/services/localStorageService";
-
-type VocabType = "word" | "quiz" | "blank";
-
-interface ParsedWordInput {
-  chapterName: string;
-  word: string;
-  meaning: string;
-  example: string | null;
-  pronunciation: string | null;
-  synonyms: string | null;
-  antonyms: string | null;
-  derivatives: any | null;
-  part_of_speech: string | null;
-  note: string | null;
-  frequency: number;
-  difficulty: number;
-}
+import { parseCSVText, parseWorkbookOrCsvData, type ParsedWordInput, type VocabType } from "@/lib/excelParser";
 
 const ExcelUpload = () => {
   const { user } = useAuth();
@@ -71,105 +55,6 @@ const ExcelUpload = () => {
     }
   };
 
-  const parseWorkbookOrCsvData = (rows: any[][]): ParsedWordInput[] => {
-    if (rows.length < 2) return [];
-
-    let hasHeader = false;
-    let headers: string[] = [];
-    if (rows.length > 0 && rows[0]) {
-      headers = rows[0].map(h => String(h || "").trim().toLowerCase());
-      hasHeader = headers.some(h => h.includes("단어") || h.includes("word") || h.includes("뜻") || h.includes("meaning") || h.includes("챕터") || h.includes("chapter"));
-    }
-
-    const colMap = {
-      chapter: 0,
-      word: 1,
-      meaning: 2,
-      example: 3,
-      pronunciation: 4,
-      synonyms: 5,
-      antonyms: 6,
-      derivatives: 7,
-      partOfSpeech: 8,
-      note: 9,
-      frequency: 10,
-      difficulty: 11,
-    };
-
-    if (hasHeader) {
-      headers.forEach((h, idx) => {
-        if (h.includes("챕터") || h.includes("chapter") || h.includes("단원")) colMap.chapter = idx;
-        else if (h.includes("단어") || h.includes("word") || h.includes("질문") || h.includes("항목")) colMap.word = idx;
-        else if (h.includes("뜻") || h.includes("meaning") || h.includes("정답") || h.includes("풀이")) colMap.meaning = idx;
-        else if (h.includes("예문") || h.includes("example") || h.includes("문장")) colMap.example = idx;
-        else if (h.includes("발음") || h.includes("pronunciation")) colMap.pronunciation = idx;
-        else if (h.includes("유의어") || h.includes("synonym")) colMap.synonyms = idx;
-        else if (h.includes("반의어") || h.includes("antonym")) colMap.antonyms = idx;
-        else if (h.includes("파생어") || h.includes("derivative")) colMap.derivatives = idx;
-        else if (h.includes("품사") || h.includes("part")) colMap.partOfSpeech = idx;
-        else if (h.includes("메모") || h.includes("note") || h.includes("설명")) colMap.note = idx;
-        else if (h.includes("빈도") || h.includes("frequency")) colMap.frequency = idx;
-        else if (h.includes("난이도") || h.includes("difficulty")) colMap.difficulty = idx;
-      });
-    }
-
-    const startIndex = hasHeader ? 1 : 0;
-    const parsedWords: ParsedWordInput[] = [];
-    let currentChapter = "Chapter 1";
-
-    for (let i = startIndex; i < rows.length; i++) {
-      const row = rows[i];
-      if (!row || row.length === 0) continue;
-
-      const rawChapter = row[colMap.chapter] !== undefined && row[colMap.chapter] !== null ? String(row[colMap.chapter]).trim() : "";
-      const wordText = row[colMap.word] !== undefined && row[colMap.word] !== null ? String(row[colMap.word]).trim() : "";
-      const meaningText = row[colMap.meaning] !== undefined && row[colMap.meaning] !== null ? String(row[colMap.meaning]).trim() : "";
-
-      if (!wordText && !meaningText) continue;
-
-      if (rawChapter) {
-        currentChapter = rawChapter;
-      }
-
-      let derivativesVal: any = null;
-      const rawDerivatives = row[colMap.derivatives] !== undefined && row[colMap.derivatives] !== null ? String(row[colMap.derivatives]).trim() : "";
-      if (rawDerivatives) {
-        try {
-          if (rawDerivatives.startsWith("[") || rawDerivatives.startsWith("{")) {
-            derivativesVal = JSON.parse(rawDerivatives);
-          } else {
-            derivativesVal = rawDerivatives.split(/[,;]+/).map(item => {
-              const [w, m] = item.split(/[:：]/).map(s => s.trim());
-              return w ? { word: w, meaning: m || "" } : null;
-            }).filter(Boolean);
-          }
-        } catch {
-          derivativesVal = [{ word: rawDerivatives, meaning: "" }];
-        }
-      }
-
-      const freqNum = Number(row[colMap.frequency]);
-      const diffNum = Number(row[colMap.difficulty]);
-
-      parsedWords.push({
-        chapterName: currentChapter || "Chapter 1",
-        word: wordText || meaningText,
-        meaning: meaningText || wordText,
-        example: row[colMap.example] !== undefined && row[colMap.example] !== null ? String(row[colMap.example]).trim() : null,
-        pronunciation: row[colMap.pronunciation] !== undefined && row[colMap.pronunciation] !== null ? String(row[colMap.pronunciation]).trim() : null,
-        synonyms: row[colMap.synonyms] !== undefined && row[colMap.synonyms] !== null ? String(row[colMap.synonyms]).trim() : null,
-        antonyms: row[colMap.antonyms] !== undefined && row[colMap.antonyms] !== null ? String(row[colMap.antonyms]).trim() : null,
-        derivatives: derivativesVal,
-        part_of_speech: row[colMap.partOfSpeech] !== undefined && row[colMap.partOfSpeech] !== null ? String(row[colMap.partOfSpeech]).trim() : null,
-        note: row[colMap.note] !== undefined && row[colMap.note] !== null ? String(row[colMap.note]).trim() : null,
-        frequency: Number.isFinite(freqNum) && freqNum >= 1 && freqNum <= 5 ? freqNum : 0,
-        difficulty: Number.isFinite(diffNum) && diffNum >= 1 && diffNum <= 5 ? diffNum : 0,
-      });
-    }
-
-    return parsedWords;
-  };
-
   const parseExcel = async (file: File): Promise<ParsedWordInput[]> => {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -179,7 +64,7 @@ const ExcelUpload = () => {
           const workbook = XLSX.read(data, { type: 'binary' });
           const sheetName = workbook.SheetNames[0];
           const worksheet = workbook.Sheets[sheetName];
-          const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+          const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as unknown[][];
           resolve(parseWorkbookOrCsvData(jsonData));
         } catch (error) {
           reject(error);
@@ -188,15 +73,6 @@ const ExcelUpload = () => {
       reader.onerror = () => reject(new Error("Failed to read file"));
       reader.readAsBinaryString(file);
     });
-  };
-
-  const parseCSV = (text: string): ParsedWordInput[] => {
-    const cleanText = text.replace(/\u0000/g, '');
-    const lines = cleanText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    const rows = lines.map(line => {
-      return line.split(',').map(v => v.trim().replace(/^["'](.*)["']$/, '$1'));
-    });
-    return parseWorkbookOrCsvData(rows);
   };
 
   const handleUpload = async () => {
@@ -217,7 +93,7 @@ const ExcelUpload = () => {
 
       if (ext === 'csv') {
         const text = await file.text();
-        words = parseCSV(text);
+        words = parseCSVText(text);
       } else if (ext === 'xlsx' || ext === 'xls') {
         words = await parseExcel(file);
       }
@@ -315,10 +191,12 @@ const ExcelUpload = () => {
           example: w.example,
           note: w.note,
           part_of_speech: w.part_of_speech,
+          pronunciation: w.pronunciation,
           synonyms: w.synonyms,
           antonyms: w.antonyms,
           frequency: w.frequency,
           difficulty: w.difficulty,
+          derivatives: w.derivatives,
           order_index: index,
         }));
 
@@ -327,7 +205,7 @@ const ExcelUpload = () => {
         navigate(`/vocabularies/${vocab.id}`);
       }
     } catch (error) {
-      console.error("Error uploading advanced excel file:", error);
+      console.error("Error uploading excel file:", error);
       toast.error("엑셀 파일 처리 중 오류가 발생했습니다.");
     } finally {
       setLoading(false);
@@ -336,7 +214,7 @@ const ExcelUpload = () => {
 
   return (
     <div className="min-h-screen bg-background pb-20">
-      <Header title="Excel 단어장 업그레이드 업로드" showBack />
+      <Header title="Excel 업로드" showBack />
       
       <div className="max-w-screen-xl mx-auto px-4 py-6 space-y-6">
         <Card>
@@ -383,7 +261,7 @@ const ExcelUpload = () => {
                 <ul className="space-y-1.5 text-muted-foreground text-xs">
                   <li>• <strong className="text-foreground">챕터 (1번째 열)</strong>: 단원이 바뀔 때만 입력 (아래 빈칸은 위 챕터로 자동 상속됨)</li>
                   <li>• <strong className="text-foreground">예문, 발음, 유의어, 반의어, 품사, 메모</strong>: 추가 학습용 텍스트</li>
-                  <li>• <strong className="text-foreground">파생어</strong>: 형식 예시 <code>돕다:help, 도움이되는:helpful</code></li>
+                  <li>• <strong className="text-foreground">파생어</strong>: 형식 예시 <code>help:돕다, helpful:도움이 되는</code></li>
                   <li>• <strong className="text-foreground">빈도 / 난이도</strong>: 1부터 5 사이의 숫자</li>
                 </ul>
               </div>
@@ -513,7 +391,7 @@ const ExcelUpload = () => {
               className="w-full"
               size="lg"
             >
-              {loading ? "처리 및 업로드 중..." : "업그레이드된 단어장 생성하기"}
+              {loading ? "처리 및 업로드 중..." : "단어장 생성하기"}
             </Button>
           </CardContent>
         </Card>

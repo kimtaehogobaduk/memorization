@@ -720,6 +720,7 @@ export async function handleRecordVocabView(req: Request, res: Response) {
 
     const actor = await resolveRequestActor(req);
     const preRead = await readAnalyticsStore();
+    const linkRecord = preRead.shareLinks[vocabId];
     const isLinkEnabled = Boolean(linkRecord?.enabled);
     let ownerId: string | null = linkRecord?.ownerId || null;
 
@@ -739,6 +740,13 @@ export async function handleRecordVocabView(req: Request, res: Response) {
     }
 
     if (!vocab?.is_public && isLinkEnabled && linkRecord) {
+      if (shareToken && linkRecord.token !== shareToken) {
+        return res.status(403).json({
+          counted: false,
+          code: "INVALID_SHARE_TOKEN",
+          error: "유효하지 않은 공유 링크입니다.",
+        });
+      }
       const accessCheck = checkInvitedLinkAccess(linkRecord, actor);
       if (!accessCheck.allowed) {
         return res.status(accessCheck.status).json({

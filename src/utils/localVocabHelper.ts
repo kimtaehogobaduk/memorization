@@ -13,14 +13,15 @@ export const loadLocalWords = (vocabId: string, fields?: string[]) => {
     example: w.example || null,
     note: w.note || null,
     part_of_speech: w.part_of_speech || null,
+    pronunciation: w.pronunciation || null,
     order_index: w.order_index ?? index,
-    synonyms: null,
-    antonyms: null,
-    frequency: null,
-    difficulty: null,
-    derivatives: null,
+    synonyms: w.synonyms || null,
+    antonyms: w.antonyms || null,
+    frequency: w.frequency ?? null,
+    difficulty: w.difficulty ?? null,
+    derivatives: w.derivatives ?? null,
     image_url: null,
-    chapter_id: null,
+    chapter_id: w.chapter_id ?? null,
   }));
 };
 

@@ -19,6 +19,11 @@ export const RotatingLogo = ({ onClick }: { onClick: () => void }) => {
           key={logo}
           src={logo}
           alt="암기준섹 로고"
+          onError={(e) => {
+            if (!e.currentTarget.src.endsWith("/icons/app-icon-192.png")) {
+              e.currentTarget.src = "/icons/app-icon-192.png";
+            }
+          }}
           className="absolute inset-0 h-10 w-10 object-contain"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}

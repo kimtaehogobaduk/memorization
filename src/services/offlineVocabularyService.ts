@@ -246,7 +246,26 @@ export const loadWordsWithOffline = async (userId: string | undefined, vocabular
   const cloudIds: string[] = [];
 
   for (const id of ids) {
-    if (isLocalVocab(id)) words.push(...loadLocalWords(id));
+    if (id === "favorites") {
+      try {
+        const tempRaw = localStorage.getItem("temp_quiz_words");
+        const parsed = tempRaw ? JSON.parse(tempRaw) : [];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          words.push(
+            ...parsed.map((item: any, idx: number) => ({
+              id: item.id,
+              word: item.word,
+              meaning: item.meaning,
+              part_of_speech: item.part_of_speech || null,
+              vocabulary_id: item.vocabularyId || "favorites",
+              order_index: idx,
+            })),
+          );
+        }
+      } catch {
+        // ignore invalid favorites payload
+      }
+    } else if (isLocalVocab(id)) words.push(...loadLocalWords(id));
     else cloudIds.push(id);
   }
   if (!cloudIds.length) return words;

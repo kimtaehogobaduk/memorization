@@ -18,6 +18,12 @@ export interface LocalWord {
   example: string | null;
   note: string | null;
   part_of_speech: string | null;
+  pronunciation?: string | null;
+  synonyms?: string | null;
+  antonyms?: string | null;
+  frequency?: number | null;
+  difficulty?: number | null;
+  derivatives?: Array<{ word: string; meaning: string }> | string | null;
   order_index: number;
   created_at: string;
 }

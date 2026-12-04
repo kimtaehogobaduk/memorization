@@ -272,7 +272,7 @@ const QuizMultiVocab = () => {
                   ))}
                 </div>
                 {aiDifficulty === "극상" && (
-                  <p className="text-xs text-destructive font-medium mt-1">⚠️ 원어민도 틸릴 수 있는 극한 난이도입니다!</p>
+                  <p className="text-xs text-destructive font-medium mt-1">⚠️ 원어민도 틀릴 수 있는 극한 난이도입니다!</p>
                 )}
               </div>
               <div className="space-y-2">

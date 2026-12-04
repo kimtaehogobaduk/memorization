@@ -150,6 +150,26 @@ const Quiz = () => {
     setAnswerDelay([userDelay]);
 
     try {
+      if (id === "favorites") {
+        let favWords: any[] = [];
+        try {
+          const tempRaw = localStorage.getItem("temp_quiz_words");
+          favWords = tempRaw ? JSON.parse(tempRaw) : [];
+        } catch {
+          favWords = [];
+        }
+        if (!Array.isArray(favWords) || favWords.length === 0) {
+          favWords = studyNotes.getFavorites();
+        }
+        setVocabularyName("즐겨찾기 단어 모음");
+        setWordCount(favWords.length);
+        setIsSharedVocab(false);
+        setIsOwner(false);
+        setCanExportPaper(true);
+        setCreatorDefaults(null);
+        return;
+      }
+
       if (isLocalVocab(id)) {
         const vocab = loadLocalVocabulary(id!);
         if (vocab) setVocabularyName(vocab.name);
