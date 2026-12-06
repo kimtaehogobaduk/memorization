@@ -15,7 +15,7 @@ export interface OfflineMutation {
 interface OfflineSnapshot {
   userId: string;
   vocabularies: Record<string, any>[];
-  words: Record<string, any>[];
+  words: any[];
   chapters: Record<string, any>[];
   progress: Record<string, any>[];
   settings: Record<string, any> | null;
@@ -242,7 +242,7 @@ export const cacheVocabularyBundle = async (
 /** Loads guest and cloud vocabularies together, using the device copy when offline. */
 export const loadWordsWithOffline = async (userId: string | undefined, vocabularyIds: Array<string | undefined>) => {
   const ids = vocabularyIds.filter((id): id is string => Boolean(id));
-  const words: Record<string, any>[] = [];
+  const words: any[] = [];
   const cloudIds: string[] = [];
 
   for (const id of ids) {

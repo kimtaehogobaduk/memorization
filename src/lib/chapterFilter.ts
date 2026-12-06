@@ -46,7 +46,8 @@ export function formatChapterSummary(
   return `${orderedNames[0]}, ${orderedNames[1]} 외 ${orderedNames.length - 2}개`;
 }
 
-export function filterWordsByChapters<T extends { chapter_id?: string | null }>(
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function filterWordsByChapters<T = any>(
   words: T[],
   chapterParamOrIds?: string | string[] | null,
 ): T[] {
@@ -55,5 +56,8 @@ export function filterWordsByChapters<T extends { chapter_id?: string | null }>(
     : parseChapterIds(chapterParamOrIds);
   if (ids.length === 0) return words;
   const idSet = new Set(ids);
-  return words.filter((w) => Boolean(w.chapter_id && idSet.has(w.chapter_id)));
+  return words.filter((w) => {
+    const chapterId = (w as { chapter_id?: string | null }).chapter_id;
+    return Boolean(chapterId && idSet.has(chapterId));
+  });
 }
