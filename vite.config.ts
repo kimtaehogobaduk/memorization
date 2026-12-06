@@ -49,13 +49,16 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ["**/*.{js,css,html,png,jpg,svg,webmanifest,xlsx}"],
-          navigateFallback: "/index.html",
-          navigateFallbackDenylist: [/^\/~oauth/, /^\/api\//, /^\/templates\//],
+          navigateFallback: null,
           runtimeCaching: [
             {
               urlPattern: ({ request, sameOrigin, url }) => sameOrigin && request.mode === "navigate" && !url.pathname.startsWith("/~oauth"),
               handler: "NetworkFirst",
-              options: { cacheName: "app-navigations" },
+              options: {
+                cacheName: "app-navigations",
+                networkTimeoutSeconds: 4,
+                precacheFallback: { fallbackURL: "/index.html" },
+              },
             },
             {
               urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/assets\/.+-[A-Za-z0-9_-]{8,}\./.test(url.pathname),
