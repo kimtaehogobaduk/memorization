@@ -49,6 +49,7 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ["**/*.{js,css,html,png,jpg,svg,webmanifest,xlsx}"],
+          globIgnores: ["splash/**"],
           navigateFallback: null,
           runtimeCaching: [
             {
