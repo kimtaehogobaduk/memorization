@@ -1,7 +1,6 @@
 import * as XLSX from "xlsx";
 import {
   EXCEL_COLUMN_WIDTHS,
-  EXCEL_TEMPLATE_API_URL,
   EXCEL_TEMPLATE_FILENAME,
   EXCEL_TEMPLATE_PUBLIC_URL,
   buildTemplateWorkbookAoa,
@@ -61,11 +60,11 @@ export function buildXlsxBytesFromAoa(aoa: unknown[][], sheetName = "단어장")
  */
 export async function downloadStandardVocabularyTemplate(): Promise<void> {
   if (isIosDevice() && typeof navigator !== "undefined" && navigator.onLine) {
-    triggerAnchorDownload(EXCEL_TEMPLATE_API_URL, EXCEL_TEMPLATE_FILENAME);
+    triggerAnchorDownload(EXCEL_TEMPLATE_PUBLIC_URL, EXCEL_TEMPLATE_FILENAME);
     return;
   }
 
-  for (const url of [EXCEL_TEMPLATE_PUBLIC_URL, EXCEL_TEMPLATE_API_URL]) {
+  for (const url of [EXCEL_TEMPLATE_PUBLIC_URL]) {
     try {
       const response = await fetch(url, { cache: "no-cache" });
       if (!response.ok) continue;

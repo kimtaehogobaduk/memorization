@@ -14,6 +14,25 @@ export type Database = {
   }
   public: {
     Tables: {
+      app_store: {
+        Row: {
+          data: NonNullable<Json>
+          key: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          data?: NonNullable<Json>
+          key: string
+          updated_at?: string
+        }
+        Update: {
+          data?: NonNullable<Json>
+          key?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       bookshelf_vocabularies: {
         Row: {
           bookshelf_id: string
@@ -21,6 +40,7 @@ export type Database = {
           id: string
           vocabulary_id: string
         }
+        ComputedFields: never
         Insert: {
           bookshelf_id: string
           created_at?: string | null
@@ -59,6 +79,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           description?: string | null
@@ -87,6 +108,7 @@ export type Database = {
           updated_at: string | null
           vocabulary_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           description?: string | null
@@ -123,6 +145,7 @@ export type Database = {
           role: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           group_id: string
           id?: string
@@ -155,6 +178,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string | null
@@ -187,6 +211,7 @@ export type Database = {
           shared_by: string
           vocabulary_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           group_id: string
@@ -234,6 +259,7 @@ export type Database = {
           updated_at: string | null
           vocabulary_id: string | null
         }
+        ComputedFields: never
         Insert: {
           co_owners?: string[] | null
           cover_image_url?: string | null
@@ -286,6 +312,7 @@ export type Database = {
           purpose: string
           used: boolean
         }
+        ComputedFields: never
         Insert: {
           attempts?: number
           code_hash: string
@@ -318,6 +345,7 @@ export type Database = {
           poll_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -350,10 +378,11 @@ export type Database = {
           end_date: string | null
           group_id: string
           id: string
-          options: Json
+          options: NonNullable<Json>
           title: string
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           creator_id: string
@@ -361,7 +390,7 @@ export type Database = {
           end_date?: string | null
           group_id: string
           id?: string
-          options?: Json
+          options?: NonNullable<Json>
           title: string
           updated_at?: string | null
         }
@@ -372,7 +401,7 @@ export type Database = {
           end_date?: string | null
           group_id?: string
           id?: string
-          options?: Json
+          options?: NonNullable<Json>
           title?: string
           updated_at?: string | null
         }
@@ -396,6 +425,7 @@ export type Database = {
           updated_at: string | null
           username: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string | null
@@ -428,6 +458,7 @@ export type Database = {
           vocabulary_id: string
           word_id: string
         }
+        ComputedFields: never
         Insert: {
           correct_count?: number | null
           created_at?: string | null
@@ -476,6 +507,7 @@ export type Database = {
           last_seen_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_id: string
@@ -501,6 +533,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -530,6 +563,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           ai_auto_meaning?: boolean | null
           answer_reveal_delay?: number | null
@@ -573,6 +607,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           cover_image_url?: string | null
           created_at?: string | null
@@ -619,6 +654,7 @@ export type Database = {
           vocabulary_id: string
           word: string
         }
+        ComputedFields: never
         Insert: {
           antonyms?: string | null
           chapter_id?: string | null
@@ -680,7 +716,7 @@ export type Database = {
     }
     Functions: {
       find_group_by_join_code: { Args: { _code: string }; Returns: string }
-      generate_join_code: { Args: never; Returns: string }
+      generate_join_code: { Args: Record<PropertyKey, never>; Returns: string }
       generate_share_code: { Args: { p_name: string }; Returns: string }
       get_group_join_code: { Args: { _group_id: string }; Returns: string }
       has_group_access: {

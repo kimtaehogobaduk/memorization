@@ -199,7 +199,7 @@ const Settings = () => {
       if (!session?.access_token) return null;
 
       const dataBase64 = await fileToDataUrl(fileToSend);
-      const res = await fetch("/api/profile/avatar", {
+      const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/app-api/profile/avatar`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

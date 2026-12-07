@@ -1,6 +1,9 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getDeviceId, getDeviceName } from "@/utils/deviceId";
 
+// Share links, view counts and copy rules run in the app-api backend function so they work on the published site.
+const APP_API_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/app-api`;
+
 const SHARE_TOKENS_STORAGE_KEY = "amgi_share_tokens";
 const CLONED_RESTRICTIONS_CACHE_KEY = "amgi_cloned_restrictions_v1";
 
@@ -219,7 +222,7 @@ export function getActiveShareToken(vocabId: string | undefined): string | null 
 
 export async function getPrivacySettings(): Promise<{ hideNameInSharedVocab: boolean }> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch("/api/analytics/privacy", { headers });
+  const res = await fetch(`${APP_API_BASE}/analytics/privacy", { headers });
   return parseJsonResponse<{ hideNameInSharedVocab: boolean }>(res);
 }
 
@@ -227,7 +230,7 @@ export async function updatePrivacySettings(
   hideNameInSharedVocab: boolean,
 ): Promise<{ hideNameInSharedVocab: boolean }> {
   const headers = await getAuthHeaders(true);
-  const res = await fetch("/api/analytics/privacy", {
+  const res = await fetch(`${APP_API_BASE}/analytics/privacy", {
     method: "POST",
     headers,
     body: JSON.stringify({ hideNameInSharedVocab }),
@@ -238,7 +241,7 @@ export async function updatePrivacySettings(
 export async function recordSiteVisit(): Promise<{ counted: boolean; dateKst: string; todayCount: number } | null> {
   if (!navigator.onLine) return null;
   const headers = await getAuthHeaders(true);
-  const res = await fetch("/api/analytics/site-visit", {
+  const res = await fetch(`${APP_API_BASE}/analytics/site-visit", {
     method: "POST",
     headers,
     body: JSON.stringify({ deviceId: getDeviceId() }),
@@ -252,7 +255,7 @@ export async function recordSharedVocabView(
 ): Promise<{ counted: boolean; viewCount?: number } | null> {
   if (!navigator.onLine || !vocabId) return null;
   const headers = await getAuthHeaders(true);
-  const res = await fetch("/api/analytics/vocab-view", {
+  const res = await fetch(`${APP_API_BASE}/analytics/vocab-view", {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -268,7 +271,7 @@ export async function recordSharedVocabView(
 
 export async function getVocabViewStats(vocabId: string): Promise<VocabViewStats> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`/api/analytics/vocab-views/${encodeURIComponent(vocabId)}`, {
+  const res = await fetch(`${APP_API_BASE}/analytics/vocab-views/${encodeURIComponent(vocabId)}`, {
     headers,
     cache: "no-store",
   });
@@ -277,7 +280,7 @@ export async function getVocabViewStats(vocabId: string): Promise<VocabViewStats
 
 export async function getShareLinkStatus(vocabId: string): Promise<ShareLinkStatus> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`/api/share-links/status/${encodeURIComponent(vocabId)}`, {
+  const res = await fetch(`${APP_API_BASE}/share-links/status/${encodeURIComponent(vocabId)}`, {
     headers,
     cache: "no-store",
   });
@@ -302,7 +305,7 @@ export async function upsertShareLink(
 ): Promise<ShareLinkStatus> {
   const opts: UpsertShareLinkOptions = typeof options === "boolean" ? { regenerate: options } : options;
   const headers = await getAuthHeaders(true);
-  const res = await fetch("/api/share-links", {
+  const res = await fetch(`${APP_API_BASE}/share-links", {
     method: "POST",
     headers,
     cache: "no-store",
@@ -328,7 +331,7 @@ export async function getSharePolicy(
 ): Promise<SharePolicyInfo> {
   const headers = await getAuthHeaders(false);
   const tokenQuery = shareToken ? `?token=${encodeURIComponent(shareToken)}` : "";
-  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}${tokenQuery}`, {
+  const res = await fetch(`${APP_API_BASE}/share-policy/${encodeURIComponent(vocabId)}${tokenQuery}`, {
     headers,
     cache: "no-store",
   });
@@ -340,7 +343,7 @@ export async function updateSharePolicy(
   sharePermission: SharePermission,
 ): Promise<{ vocabId: string; sharePermission: SharePermission; updatedAt: string }> {
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`/api/share-policy/${encodeURIComponent(vocabId)}`, {
+  const res = await fetch(`${APP_API_BASE}/share-policy/${encodeURIComponent(vocabId)}`, {
     method: "POST",
     headers,
     body: JSON.stringify({ sharePermission }),
@@ -353,7 +356,7 @@ export async function syncShareLinkIfActive(vocabId: string | undefined): Promis
   try {
     const headers = await getAuthHeaders(true);
     if (!headers["Authorization"]) return;
-    await fetch("/api/share-links/sync", {
+    await fetch(`${APP_API_BASE}/share-links/sync", {
       method: "POST",
       headers,
       body: JSON.stringify({ vocabId }),
@@ -365,7 +368,7 @@ export async function syncShareLinkIfActive(vocabId: string | undefined): Promis
 
 export async function resolveShareTokenDetailed(token: string): Promise<ShareResolveDetailedResult> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`/api/share-links/resolve/${encodeURIComponent(token)}`, { headers });
+  const res = await fetch(`${APP_API_BASE}/share-links/resolve/${encodeURIComponent(token)}`, { headers });
   const payload = await res.json().catch(() => ({})) as {
     vocabId?: string;
     token?: string;
@@ -408,7 +411,7 @@ export async function fetchLinkSharedVocabularyDetailed(
 ): Promise<LinkSharedVocabDetailedResult> {
   const headers = await getAuthHeaders(false);
   const res = await fetch(
-    `/api/share-links/vocab/${encodeURIComponent(vocabId)}?token=${encodeURIComponent(token)}`,
+    `${APP_API_BASE}/share-links/vocab/${encodeURIComponent(vocabId)}?token=${encodeURIComponent(token)}`,
     { headers },
   );
   const payload = await res.json().catch(() => ({})) as Partial<LinkSharedVocabularyBundle> & {
@@ -452,7 +455,7 @@ export async function registerClonedVocab(
   shareToken?: string | null,
 ): Promise<{ clonedVocabId: string; sourceVocabId: string; permission: "restricted_copy" | "full" }> {
   const headers = await getAuthHeaders(true);
-  const res = await fetch("/api/vocabularies/register-clone", {
+  const res = await fetch(`${APP_API_BASE}/vocabularies/register-clone", {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -480,7 +483,7 @@ export async function getMyClonedRestrictions(localIds: string[] = []): Promise<
     const headers = await getAuthHeaders(false);
     const localQuery =
       localIds.length > 0 ? `?localIds=${encodeURIComponent(localIds.join(","))}` : "";
-    const res = await fetch(`/api/vocabularies/restrictions${localQuery}`, { headers });
+    const res = await fetch(`${APP_API_BASE}/vocabularies/restrictions${localQuery}`, { headers });
     if (!res.ok) return cached;
     const payload = (await res.json()) as { restrictions?: ClonedRestrictionMap };
     const serverMap = payload.restrictions || {};
@@ -500,7 +503,7 @@ export async function getVocabRestriction(
   if (!navigator.onLine) return cached;
   try {
     const headers = await getAuthHeaders(false);
-    const res = await fetch(`/api/vocabularies/restriction/${encodeURIComponent(vocabId)}`, {
+    const res = await fetch(`${APP_API_BASE}/vocabularies/restriction/${encodeURIComponent(vocabId)}`, {
       headers,
     });
     if (!res.ok) return cached;
@@ -524,6 +527,6 @@ export async function getVocabRestriction(
 
 export async function getAdminSiteViews(): Promise<AdminSiteViewsSummary> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch("/api/analytics/admin/site-views", { headers });
+  const res = await fetch(`${APP_API_BASE}/analytics/admin/site-views", { headers });
   return parseJsonResponse<AdminSiteViewsSummary>(res);
 }
