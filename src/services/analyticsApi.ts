@@ -222,7 +222,7 @@ export function getActiveShareToken(vocabId: string | undefined): string | null 
 
 export async function getPrivacySettings(): Promise<{ hideNameInSharedVocab: boolean }> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`${APP_API_BASE}/analytics/privacy", { headers });
+  const res = await fetch(`${APP_API_BASE}/analytics/privacy`, { headers });
   return parseJsonResponse<{ hideNameInSharedVocab: boolean }>(res);
 }
 
@@ -230,7 +230,7 @@ export async function updatePrivacySettings(
   hideNameInSharedVocab: boolean,
 ): Promise<{ hideNameInSharedVocab: boolean }> {
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`${APP_API_BASE}/analytics/privacy", {
+  const res = await fetch(`${APP_API_BASE}/analytics/privacy`, {
     method: "POST",
     headers,
     body: JSON.stringify({ hideNameInSharedVocab }),
@@ -241,7 +241,7 @@ export async function updatePrivacySettings(
 export async function recordSiteVisit(): Promise<{ counted: boolean; dateKst: string; todayCount: number } | null> {
   if (!navigator.onLine) return null;
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`${APP_API_BASE}/analytics/site-visit", {
+  const res = await fetch(`${APP_API_BASE}/analytics/site-visit`, {
     method: "POST",
     headers,
     body: JSON.stringify({ deviceId: getDeviceId() }),
@@ -255,7 +255,7 @@ export async function recordSharedVocabView(
 ): Promise<{ counted: boolean; viewCount?: number } | null> {
   if (!navigator.onLine || !vocabId) return null;
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`${APP_API_BASE}/analytics/vocab-view", {
+  const res = await fetch(`${APP_API_BASE}/analytics/vocab-view`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -305,7 +305,7 @@ export async function upsertShareLink(
 ): Promise<ShareLinkStatus> {
   const opts: UpsertShareLinkOptions = typeof options === "boolean" ? { regenerate: options } : options;
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`${APP_API_BASE}/share-links", {
+  const res = await fetch(`${APP_API_BASE}/share-links`, {
     method: "POST",
     headers,
     cache: "no-store",
@@ -356,7 +356,7 @@ export async function syncShareLinkIfActive(vocabId: string | undefined): Promis
   try {
     const headers = await getAuthHeaders(true);
     if (!headers["Authorization"]) return;
-    await fetch(`${APP_API_BASE}/share-links/sync", {
+    await fetch(`${APP_API_BASE}/share-links/sync`, {
       method: "POST",
       headers,
       body: JSON.stringify({ vocabId }),
@@ -455,7 +455,7 @@ export async function registerClonedVocab(
   shareToken?: string | null,
 ): Promise<{ clonedVocabId: string; sourceVocabId: string; permission: "restricted_copy" | "full" }> {
   const headers = await getAuthHeaders(true);
-  const res = await fetch(`${APP_API_BASE}/vocabularies/register-clone", {
+  const res = await fetch(`${APP_API_BASE}/vocabularies/register-clone`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -527,6 +527,6 @@ export async function getVocabRestriction(
 
 export async function getAdminSiteViews(): Promise<AdminSiteViewsSummary> {
   const headers = await getAuthHeaders(false);
-  const res = await fetch(`${APP_API_BASE}/analytics/admin/site-views", { headers });
+  const res = await fetch(`${APP_API_BASE}/analytics/admin/site-views`, { headers });
   return parseJsonResponse<AdminSiteViewsSummary>(res);
 }
